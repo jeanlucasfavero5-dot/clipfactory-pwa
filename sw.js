@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "clipfactory-pwa-v0.036";
+const CACHE_NAME = "clipfactory-pwa-v0.037";
 const CORE_ASSETS = [
   "./",
   "./index.html",

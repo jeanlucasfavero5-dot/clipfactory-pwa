@@ -1203,12 +1203,19 @@ function updateSegmentUI() {
 
   let startSec = sMin * 60;
   let endSec = eMin * 60;
+  if (dur > 0 && startSec >= dur - 1) {
+    startSec = Math.max(0, dur - Math.min(state.maxSegSec, dur));
+  }
+  if (dur > 0) startSec = Math.min(startSec, Math.max(0, dur - 10));
   if (endSec <= startSec) endSec = Math.min(dur || (startSec + 600), startSec + 600);
   if (endSec - startSec > state.maxSegSec) endSec = startSec + state.maxSegSec;
   if (dur > 0 && endSec > dur) endSec = dur;
+  if (endSec - startSec < 10) endSec = Math.min(dur || (startSec + 60), startSec + 60);
 
   state.segStart = startSec;
   state.segEnd = endSec;
+  if ($("segStart")) $("segStart").value = (startSec / 60).toFixed(1);
+  if ($("segEnd")) $("segEnd").value = (endSec / 60).toFixed(1);
 
   const segEl = $("tlSeg");
   if (segEl && dur > 0) {
@@ -1433,16 +1440,36 @@ async function analyzeMoments() {
   }
 
   applyLoadedDuration(videoEl);
+  updateSegmentUI();
 
   const btn = $("analyzeBtn");
   btn.disabled = true;
   btn.textContent = "⏳ Gerando melhores momentos...";
 
-  const startSec = state.segStart || 0;
-  const maxDur = state.duration || 60;
-  const endSec = Math.max(startSec + 10, Math.min(maxDur, state.segEnd || maxDur));
+  const mediaDur = resolveVideoDuration(videoEl);
   const clipLen = chosenClipLen();
   const clipTargetCount = chosenClipCount();
+  let startSec = state.segStart || 0;
+  let endSec = state.segEnd || mediaDur;
+  if (!(mediaDur > clipLen)) {
+    btn.disabled = false;
+    btn.textContent = "🎬 Gerar melhores momentos";
+    alert("O vídeo ainda não tem duração suficiente para cortar. Espere carregar e tente de novo.");
+    return;
+  }
+  if (startSec >= mediaDur - 1 || endSec - startSec < clipLen) {
+    startSec = Math.max(0, mediaDur - Math.min(state.maxSegSec, mediaDur));
+    endSec = mediaDur;
+  }
+  startSec = clamp(startSec, 0, Math.max(0, mediaDur - clipLen));
+  endSec = clamp(endSec, startSec + clipLen, mediaDur);
+  state.segStart = startSec;
+  state.segEnd = endSec;
+  if ($("segStart")) $("segStart").value = (startSec / 60).toFixed(1);
+  if ($("segEnd")) $("segEnd").value = (endSec / 60).toFixed(1);
+  if ($("segInfo")) {
+    $("segInfo").textContent = `Janela ativa: ${fmt(startSec)} até ${fmt(endSec)} (${Math.max(1, Math.round((endSec - startSec) / 60))} min).`;
+  }
   if (typeof window.HUB !== "undefined" && window.HUB) window.HUB.duracao = clipLen;
 
   const windowSpan = Math.max(clipLen, endSec - startSec);
@@ -1571,6 +1598,26 @@ async function analyzeMoments() {
       signals,
       thumb: null
     });
+  }
+
+  if (!candidates.length) {
+    const slots = Math.max(1, Math.min(clipTargetCount, Math.floor((endSec - startSec) / clipLen)));
+    for (let i = 0; i < slots; i++) {
+      const t = startSec + i * clipLen;
+      const signals = { audio_peak: 0.5, motion: 0.5, intensity: 0.5, speech: 0.4, said: "", why: `Trecho ${i + 1} aos ${fmt(t)}` };
+      const ctxMeta = contextTitleAndTags(signals, t, t + clipLen, i / slots);
+      signals.why = ctxMeta.why;
+      candidates.push({
+        idx: i + 1,
+        start: Number(t.toFixed(2)),
+        end: Number((t + clipLen).toFixed(2)),
+        score: 55,
+        viral_title: ctxMeta.title,
+        hashtags: ctxMeta.hashtags,
+        signals,
+        thumb: null
+      });
+    }
   }
 
   renderHeatmap(candidates.map(c => c.score));

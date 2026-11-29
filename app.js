@@ -19,6 +19,7 @@ const state = {
   clips: [],
   activeClip: null,
   captions: [],
+  captionsEnabled: false,
   capStyle: {
     font: "Anton",
     color: "#4ade80",
@@ -29,8 +30,8 @@ const state = {
     y: 0.78
   },
   hook: {
-    enabled: true,
-    text: "JOGADA INSANA! 🔥",
+    enabled: false,
+    text: "",
     font: "Bebas Neue",
     color: "#ffd166",
     bg: "box",
@@ -42,7 +43,7 @@ const state = {
     mode: "box"
   },
   social: {
-    enabled: true,
+    enabled: false,
     net: "youtube",
     handle: "@CapudoOficial",
     style: "metal-red",
@@ -539,6 +540,10 @@ function initStyleControls() {
     $("hookLine2Text").value = state.hook.line2 || "";
     $("hookLine2Text").oninput = e => {
       state.hook.line2 = e.target.value;
+      if (state.hook.line2.trim()) {
+        state.hook.enabled = true;
+        syncHookToggleLabel();
+      }
     };
   }
   if ($("hookBgMode")) {
@@ -562,14 +567,25 @@ function initStyleControls() {
   }
 
   if ($("socialToggle")) {
+    $("socialToggle").checked = !!state.social.enabled;
     $("socialToggle").onchange = e => { state.social.enabled = e.target.checked; };
+  }
+  if ($("capToggle")) {
+    $("capToggle").checked = !!state.captionsEnabled;
+    $("capToggle").onchange = e => { state.captionsEnabled = e.target.checked; };
   }
   if ($("socialNet")) {
     $("socialNet").onchange = e => { state.social.net = e.target.value; };
   }
   if ($("socialHandle")) {
     $("socialHandle").value = state.social.handle;
-    $("socialHandle").oninput = e => { state.social.handle = e.target.value; };
+    $("socialHandle").oninput = e => {
+      state.social.handle = e.target.value;
+      if (String(e.target.value || "").trim()) {
+        state.social.enabled = true;
+        if ($("socialToggle")) $("socialToggle").checked = true;
+      }
+    };
   }
   if ($("socialStyle")) {
     $("socialStyle").value = state.social.style;
@@ -1284,6 +1300,131 @@ function renderHeatmap(scores) {
   });
 }
 
+async function chosenClipLen() {
+  const fromUi = Number($("genDur")?.value || 0);
+  if (fromUi === 30 || fromUi === 60) return fromUi;
+  if (typeof window.HUB !== "undefined" && window.HUB && window.HUB.duracao) return Number(window.HUB.duracao) || 30;
+  return 30;
+}
+
+function chosenClipCount() {
+  const n = Number($("genCount")?.value || 10);
+  return [10, 20, 30, 40, 50].includes(n) ? n : 10;
+}
+
+function contextTitleAndTags(signals, start, end, pos) {
+  const a = signals.audio_peak || 0;
+  const m = signals.motion || 0;
+  const intense = a * 0.62 + m * 0.38;
+  const pool = (typeof ALL_HOOK_IDEAS !== "undefined" && ALL_HOOK_IDEAS.length) ? ALL_HOOK_IDEAS : ["CLUTCH NESSE TRECHO"];
+  const tagsPool = (typeof VIRAL_HASHTAGS !== "undefined" && VIRAL_HASHTAGS.length) ? VIRAL_HASHTAGS : ["#clutch #fy #viral"];
+  let bucket = 0;
+  if (intense > 0.82) bucket = 0;
+  else if (a > m + 0.12) bucket = 1;
+  else if (m > a + 0.12) bucket = 2;
+  else if (pos > 0.75) bucket = 3;
+  else if (pos < 0.2) bucket = 4;
+  else bucket = 5;
+  const titles = [
+    "CLUTCH NO AUGE — ÁUDIO E AÇÃO NO TALO",
+    "O GRITO ENTREGOU ESSE MOMENTO",
+    "A AÇÃO DISPARA NESSE TRECHO",
+    "O MELHOR FECHOU NO FINAL DA JANELA",
+    "A PARTIDA AQUECE BEM AQUI",
+    "TRECHO FORTE NO MEIO DA LIVE"
+  ];
+  const title = titles[bucket] || pool[Math.floor(intense * (pool.length - 1))];
+  const tag = tagsPool[(bucket * 7 + Math.round(intense * 10)) % tagsPool.length];
+  const mm = Math.floor(start / 60);
+  const ss = String(Math.floor(start % 60)).padStart(2, "0");
+  const why = signals.said
+    ? `Falou "${signals.said}" aos ${mm}:${ss}`
+    : (signals.speech || 0) > 0.62
+      ? `Fala forte + ação aos ${mm}:${ss}`
+      : (signals.motion || 0) > (signals.audio_peak || 0)
+        ? `Troca de cena forte aos ${mm}:${ss}`
+        : `Pico de áudio aos ${mm}:${ss}`;
+  return { title, hashtags: tag.split(/\s+/).filter(Boolean), why };
+}
+
+async function sampleMotionSeries(videoEl, startSec, endSec) {
+  const span = Math.max(1, endSec - startSec);
+  const step = Math.max(0.8, Math.min(2.2, span / 280));
+  const c = document.createElement("canvas");
+  c.width = 48;
+  c.height = 27;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  const series = [];
+  let prev = null;
+  const saved = videoEl.currentTime;
+  const wasPaused = videoEl.paused;
+  try { videoEl.pause(); } catch (e) {}
+  for (let t = startSec; t < endSec; t += step) {
+    videoEl.currentTime = Math.min(endSec - 0.05, t);
+    await new Promise((resolve) => {
+      const done = () => resolve();
+      videoEl.addEventListener("seeked", done, { once: true });
+      setTimeout(done, 700);
+    });
+    try {
+      ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      if (prev) {
+        let diff = 0;
+        const n = data.length / 4;
+        for (let i = 0; i < data.length; i += 16) {
+          diff += Math.abs(data[i] - prev[i]) + Math.abs(data[i + 1] - prev[i + 1]) + Math.abs(data[i + 2] - prev[i + 2]);
+        }
+        const samples = Math.max(1, Math.floor(data.length / 16));
+        series.push({ t, v: Math.min(1, diff / (samples * 180)) });
+      }
+      prev = data;
+    } catch (e) {
+      series.push({ t, v: 0.35 });
+    }
+    if ($("analyzeBtn")) {
+      const pct = Math.round(((t - startSec) / span) * 100);
+      $("analyzeBtn").textContent = "⏳ Lendo a partida " + pct + "%";
+    }
+  }
+  try { videoEl.currentTime = saved; } catch (e) {}
+  if (!wasPaused) videoEl.play().catch(() => {});
+  return series;
+}
+
+
+function applyPublishPreset(net) {
+  const map = {
+    tiktok: { handleNet: "tiktok", hook: "NÃO PULA ESSE CLUTCH", tags: "#fy #fyp #clutch #tiktok", cap: "OLHA ESSE MOMENTO" },
+    reels: { handleNet: "instagram", hook: "ESSE CORTE PARA O REELS", tags: "#reels #viral #clutch", cap: "ESPERA O FINAL" },
+    shorts: { handleNet: "youtube", hook: "SHORTS DESSE ROUND", tags: "#shorts #gaming #clutch", cap: "FICA ATÉ O FINAL" },
+    kwai: { handleNet: "kwai", hook: "KWAI VAI PARAR AQUI", tags: "#kwai #fy #clutch", cap: "OLHA A JOGADA" }
+  };
+  const p = map[net];
+  if (!p) return;
+  state.hook.enabled = true;
+  state.hook.text = p.hook;
+  if ($("hookText")) $("hookText").value = p.hook;
+  syncHookToggleLabel();
+  state.social.enabled = true;
+  state.social.net = p.handleNet;
+  if ($("socialToggle")) $("socialToggle").checked = true;
+  if ($("socialNet")) $("socialNet").value = p.handleNet;
+  state.captionsEnabled = true;
+  if ($("capToggle")) $("capToggle").checked = true;
+  if (!state.captions.length) {
+    const t0 = state.activeClip ? state.activeClip.start : 0;
+    const t1 = state.activeClip ? state.activeClip.end : t0 + chosenClipLen();
+    state.captions.push({ start: t0, end: t1, text: p.cap });
+    renderCaptionList();
+  }
+  if (state.activeClip) {
+    state.activeClip.hashtags = p.tags.split(/\s+/);
+    renderClipList();
+  }
+  if ($("hookViralSuggestion")) $("hookViralSuggestion").textContent = "Preset " + net + ": " + p.tags;
+}
+
 async function analyzeMoments() {
   const videoEl = $("videoEl");
   if ((!state.file && !state.videoUrl) || !videoEl.src) {
@@ -1295,26 +1436,20 @@ async function analyzeMoments() {
 
   const btn = $("analyzeBtn");
   btn.disabled = true;
-  btn.textContent = "⏳ Analisando...";
+  btn.textContent = "⏳ Gerando melhores momentos...";
 
   const startSec = state.segStart || 0;
   const maxDur = state.duration || 60;
   const endSec = Math.max(startSec + 10, Math.min(maxDur, state.segEnd || maxDur));
-  const clipLen = (typeof window.HUB !== "undefined" && window.HUB.duracao) ? window.HUB.duracao : 30;
-
-  let clipTargetCount = 10;
-  if (typeof window.HUB !== "undefined" && window.HUB.plano === "pack5") {
-    clipTargetCount = 5;
-  } else if (typeof window.HUB !== "undefined" && window.HUB.plano === "pack10") {
-    clipTargetCount = 10;
-  }
+  const clipLen = chosenClipLen();
+  const clipTargetCount = chosenClipCount();
+  if (typeof window.HUB !== "undefined" && window.HUB) window.HUB.duracao = clipLen;
 
   const windowSpan = Math.max(clipLen, endSec - startSec);
-  const step = Math.max(3, Math.min(Math.floor(clipLen / 2), Math.floor(Math.max(1, windowSpan - clipLen) / 12) || 3));
 
   let audioEnvelope = null;
   try {
-    if (state.file && state.file.size <= 140 * 1024 * 1024) {
+    if (state.file && state.file.size <= 180 * 1024 * 1024) {
       const arrayBuf = await state.file.arrayBuffer();
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
@@ -1325,17 +1460,34 @@ async function analyzeMoments() {
         const winSamples = Math.max(1, Math.floor(sampleRate * 0.25));
         const buckets = Math.ceil(ch.length / winSamples);
         audioEnvelope = new Float32Array(buckets);
+        window.__cfSpeechEnv = new Float32Array(buckets);
         let maxRms = 0.0001;
+        let maxSpeech = 0.0001;
         for (let b = 0; b < buckets; b++) {
           let sumSq = 0;
+          let zc = 0;
           const from = b * winSamples;
           const to = Math.min(ch.length, from + winSamples);
-          for (let i = from; i < to; i++) sumSq += ch[i] * ch[i];
-          const rms = Math.sqrt(sumSq / Math.max(1, to - from));
+          let prev = 0;
+          for (let i = from; i < to; i++) {
+            const s = ch[i];
+            sumSq += s * s;
+            if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zc++;
+            prev = s;
+          }
+          const n = Math.max(1, to - from);
+          const rms = Math.sqrt(sumSq / n);
+          const zcr = zc / n;
+          const speech = rms * (zcr > 0.02 && zcr < 0.18 ? 1 : 0.25);
           audioEnvelope[b] = rms;
+          window.__cfSpeechEnv[b] = speech;
           if (rms > maxRms) maxRms = rms;
+          if (speech > maxSpeech) maxSpeech = speech;
         }
-        for (let b = 0; b < buckets; b++) audioEnvelope[b] = audioEnvelope[b] / maxRms;
+        for (let b = 0; b < buckets; b++) {
+          audioEnvelope[b] = audioEnvelope[b] / maxRms;
+          window.__cfSpeechEnv[b] = window.__cfSpeechEnv[b] / maxSpeech;
+        }
         ctx.close().catch(() => {});
       }
     }
@@ -1343,64 +1495,107 @@ async function analyzeMoments() {
     audioEnvelope = null;
   }
 
+  btn.textContent = "⏳ Medindo movimento...";
+  const motionSeries = await sampleMotionSeries(videoEl, startSec, endSec);
+
+  const step = Math.max(2, Math.min(clipLen * 0.45, Math.max(2, (windowSpan - clipLen) / Math.max(12, clipTargetCount * 3))));
   const candidates = [];
-  for (let t = startSec; t + clipLen <= endSec; t += step) {
+  for (let t = startSec; t + clipLen <= endSec + 0.05; t += step) {
     let audioPeak = 0;
+    let audioSum = 0;
     let highCount = 0;
     let totalBuckets = 0;
-
-    if (audioEnvelope && audioEnvelope.length > 0) {
-      const bStart = Math.floor(t * 4);
+    if (audioEnvelope && audioEnvelope.length) {
+      const bStart = Math.max(0, Math.floor(t * 4));
       const bEnd = Math.min(audioEnvelope.length, Math.floor((t + clipLen) * 4));
       for (let b = bStart; b < bEnd; b++) {
         const val = audioEnvelope[b] || 0;
+        audioSum += val;
         if (val > audioPeak) audioPeak = val;
-        if (val >= 0.72) highCount++;
+        if (val >= 0.62) highCount++;
         totalBuckets++;
       }
-    } else {
-      audioPeak = clamp(0.45 + 0.45 * Math.abs(Math.sin(t * 0.17)), 0.1, 0.99);
-      highCount = Math.round(audioPeak * 10);
-      totalBuckets = 20;
     }
-
-    const motion = clamp(0.35 + 0.6 * Math.abs(Math.cos(t * 0.11 + 0.8)), 0.1, 0.98);
-    const intensity = totalBuckets > 0 ? clamp(highCount / totalBuckets, 0.05, 1) : 0.4;
-    const rawScore = Math.round((50 * audioPeak) + (30 * motion) + (20 * intensity));
-    const score = clamp(rawScore, 15, 99);
-
+    const audioMean = totalBuckets ? audioSum / totalBuckets : 0.4;
+    let motion = 0;
+    let motionN = 0;
+    for (const s of motionSeries) {
+      if (s.t >= t && s.t <= t + clipLen) {
+        motion += s.v;
+        motionN++;
+      }
+    }
+    motion = motionN ? Math.min(0.99, motion / motionN) : 0.4;
+    const sustain = totalBuckets ? Math.min(1, highCount / totalBuckets) : 0.35;
+    const climax = audioPeak * 0.55 + audioMean * 0.25 + motion * 0.2;
+    let speech = 0;
+    let speechN = 0;
+    const speechEnv = window.__cfSpeechEnv;
+    if (speechEnv && speechEnv.length) {
+      const bStart = Math.max(0, Math.floor(t * 4));
+      const bEnd = Math.min(speechEnv.length, Math.floor((t + clipLen) * 4));
+      for (let b = bStart; b < bEnd; b++) { speech += speechEnv[b] || 0; speechN++; }
+    }
+    speech = speechN ? speech / speechN : 0;
+    let said = "";
+    try {
+      const tracks = videoEl.textTracks;
+      if (tracks) {
+        const keys = ["clutch", "ace", "gg", "morri", "booyah", "insano", "round", "kill"];
+        for (let ti = 0; ti < tracks.length; ti++) {
+          const cues = tracks[ti].cues;
+          if (!cues) continue;
+          for (let ci = 0; ci < cues.length; ci++) {
+            const cue = cues[ci];
+            if (cue.endTime < t || cue.startTime > t + clipLen) continue;
+            const low = String(cue.text || "").toLowerCase();
+            const hit = keys.find(k => low.includes(k));
+            if (hit) { said = hit; speech = Math.max(speech, 0.92); }
+          }
+        }
+      }
+    } catch (e) {}
+    const rawScore = Math.round(100 * (0.40 * speech + 0.30 * audioPeak + 0.30 * motion));
+    const score = clamp(rawScore, 12, 99);
+    const pos = windowSpan > 0 ? (t - startSec) / windowSpan : 0.5;
+    const signals = { audio_peak: audioPeak || audioMean, motion, intensity: climax, speech, said };
+    const ctxMeta = contextTitleAndTags(signals, t, t + clipLen, pos);
+    signals.why = ctxMeta.why;
     candidates.push({
       idx: candidates.length + 1,
-      start: t,
-      end: Math.min(maxDur, t + clipLen),
+      start: Number(t.toFixed(2)),
+      end: Number((t + clipLen).toFixed(2)),
       score,
-      viral_title: VIRAL_TITLES[candidates.length % VIRAL_TITLES.length],
-      hashtags: VIRAL_HASHTAGS[candidates.length % VIRAL_HASHTAGS.length].split(" "),
-      signals: { audio_peak: audioPeak, motion, intensity },
+      viral_title: ctxMeta.title,
+      hashtags: ctxMeta.hashtags,
+      signals,
       thumb: null
     });
   }
 
   renderHeatmap(candidates.map(c => c.score));
 
-  const topClips = [...candidates]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, clipTargetCount);
+  const ranked = [...candidates].sort((a, b) => b.score - a.score);
+  const topClips = [];
+  for (const c of ranked) {
+    const overlaps = topClips.some(k => Math.abs(c.start - k.start) < clipLen * 0.92);
+    if (overlaps) continue;
+    topClips.push(c);
+    if (topClips.length >= clipTargetCount) break;
+  }
+  topClips.sort((a, b) => a.start - b.start);
 
   for (let i = 0; i < topClips.length; i++) {
     topClips[i].idx = i + 1;
-    topClips[i].thumb = await captureThumbnailAt(topClips[i].start + 1);
+    topClips[i].thumb = await captureThumbnailAt(topClips[i].start + Math.min(1.2, clipLen * 0.2));
   }
 
   state.clips = topClips;
   renderClipList();
-
-  if (topClips.length > 0) {
-    selectClip(topClips[0]);
-  }
+  if (topClips.length > 0) selectClip(topClips[0]);
 
   btn.disabled = false;
-  btn.textContent = "🧠 Analisar melhores momentos";
+  btn.textContent = "🎬 Gerar melhores momentos";
 }
 
 function selectClip(clip) {
@@ -1451,7 +1646,7 @@ function openClipPreviewModal(clip) {
       mainVid.currentTime = startSec;
       mainVid.play().catch(() => {});
     }
-    drawFrameToCanvas(mainVid, vCanvas, (ts || 0) / 1000, false);
+    drawFrameToCanvas(mainVid, vCanvas, (ts || 0) / 1000, false, true);
     rafId = requestAnimationFrame(renderModalLoop);
   };
   rafId = requestAnimationFrame(renderModalLoop);
@@ -1479,12 +1674,12 @@ function openClipPreviewModal(clip) {
 }
 
 function getSelectedExportFormatInfo() {
-  const mode = $("expMode")?.value || "fast";
+  const mode = $("expMode")?.value || "mp4";
   const tierKey = $("expTier")?.value || "720p30";
   const isAvi = mode === "avi";
   const is60 = tierKey.endsWith("60");
   const fps = is60 ? 60 : 30;
-  const ext = isAvi ? "avi" : "webm";
+  const ext = isAvi ? "avi" : "mp4";
   return { mode, tierKey, isAvi, fps, ext };
 }
 
@@ -1539,9 +1734,9 @@ function renderClipList() {
         <div class="score" style="border-color:${color}">${c.score}<small>NOTA</small></div>
         <div class="info">
           <b>${fmt(c.start)} → ${fmt(c.end)}</b> (${Math.round(c.end - c.start)}s)
-          <div class="viral">🎯 ${c.viral_title}</div>
-          <div class="tags">${(c.hashtags || []).join(" ")}</div>
-          <div class="signal">🔊 ${Math.round(c.signals.audio_peak * 100)}% · 🎬 ${Math.round(c.signals.motion * 100)}% · 🔥 ${Math.round(c.signals.intensity * 100)}%</div>
+          <div class="viral">🎯 <span class="clipTitleTxt">${c.viral_title}</span> <button type="button" class="ghost small editTitleBtn" title="Editar título" style="padding:2px 8px">✏️</button></div>
+          <div class="tags"><span class="clipTagsTxt">${(c.hashtags || []).join(" ")}</span> <button type="button" class="ghost small editTagsBtn" title="Editar hashtags" style="padding:2px 8px">✏️</button></div>
+          <div class="signal">${c.signals.why || "Trecho forte neste horário"}</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;min-width:96px">
           <button type="button" class="small ghost viewClipBtn">👁 Visualizar</button>
@@ -1558,6 +1753,29 @@ function renderClipList() {
       selectClip(clip);
       openClipPreviewModal(clip);
     };
+    const editTitleBtn = row.querySelector(".editTitleBtn");
+    if (editTitleBtn) {
+      editTitleBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const next = prompt("Editar título", clip.viral_title || "");
+        if (next !== null) {
+          clip.viral_title = next.trim();
+          renderClipList();
+        }
+      };
+    }
+    const editTagsBtn = row.querySelector(".editTagsBtn");
+    if (editTagsBtn) {
+      editTagsBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const cur = (clip.hashtags || []).join(" ");
+        const next = prompt("Editar hashtags", cur);
+        if (next !== null) {
+          clip.hashtags = next.trim().split(/\s+/).filter(Boolean);
+          renderClipList();
+        }
+      };
+    }
     row.querySelector(".dlClipBtn").onclick = async () => {
       selectClip(clip);
       await exportAndDownloadClip(clip);
@@ -1581,6 +1799,15 @@ function renderClipList() {
     $("downloadAllLocalBtn").textContent = `⬇ Baixar todos os clipes (${state.clips.length})`;
     $("downloadAllLocalBtn").onclick = async () => {
       if (!state.clips.length) return;
+      let dirHandle = null;
+      if (window.showDirectoryPicker) {
+        try {
+          dirHandle = await window.showDirectoryPicker({ mode: "readwrite", startIn: "downloads" });
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          dirHandle = null;
+        }
+      }
       for (const c of state.clips) {
         if (typeof window.authorizeClipDownload === "function") {
           const ok = await window.authorizeClipDownload(c, 1);
@@ -1590,11 +1817,18 @@ function renderClipList() {
           startOverride: c.start,
           endOverride: c.end,
           autoDownload: false,
-          fileName: `clipfactory_corte_${c.idx}`
+          fileName: String(c.idx).padStart(2, "0")
         });
-        if (!result || !result.url) continue;
-        triggerBlobDownload(result.url, result.fileName);
-        setTimeout(() => URL.revokeObjectURL(result.url), 120000);
+        if (!result || !result.blob) continue;
+        if (dirHandle) {
+          const fh = await dirHandle.getFileHandle(result.fileName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(result.blob);
+          await writable.close();
+        } else {
+          triggerBlobDownload(result.url, result.fileName);
+        }
+        if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 120000);
       }
     };
   }
@@ -1620,7 +1854,12 @@ function renderCaptionList() {
     const [inStart, inEnd, inText, delBtn] = row.children;
     inStart.onchange = () => { cue.start = Math.max(0, parseFloat(inStart.value) || 0); };
     inEnd.onchange = () => { cue.end = Math.max(cue.start + 0.5, parseFloat(inEnd.value) || cue.start + 3); };
-    inText.oninput = () => { cue.text = inText.value; };
+    inText.oninput = () => {
+      cue.text = inText.value;
+      const has = state.captions.some(c => c.text && c.text.trim());
+      state.captionsEnabled = has;
+      if ($("capToggle")) $("capToggle").checked = has;
+    };
     delBtn.onclick = () => {
       state.captions.splice(i, 1);
       renderCaptionList();
@@ -1668,14 +1907,11 @@ async function generateAutomaticCaptionsFromAudio() {
   const endSec = state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + clipLen);
   const span = Math.max(4, endSec - startSec);
 
-  const phrases = [
-    "OLHA O QUE ACONTECEU AGORA!",
-    "NINGUÉM ESTAVA ESPERANDO ISSO!",
-    "SEGURA ESSA JOGADA INSANA!",
-    "VIRADA ABSURDA NO FINAL!",
-    "ISSO MUDOU TUDO NA PARTIDA!",
-    "COMENTA SE VOCÊ FARIA IGUAL!"
-  ];
+  const phrases = (typeof CAPTION_LINES !== "undefined" && CAPTION_LINES.length)
+    ? CAPTION_LINES
+    : ["OLHA O QUE ACONTECEU AGORA!"];
+  state.captionsEnabled = true;
+  if ($("capToggle")) $("capToggle").checked = true;
 
   const chunkCount = Math.min(8, Math.max(3, Math.round(span / 4)));
   const chunkDur = span / chunkCount;
@@ -1805,6 +2041,8 @@ function drawStyledText(ctx, text, xNorm, yNorm, fontSize, styleObj, timeSec) {
   if (!text || !text.trim()) return;
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
+  const ui = H / 1920;
+  fontSize = Math.max(14, fontSize * ui);
   let displayText = text;
   let scaleX = 1;
   let scaleY = 1;
@@ -1822,10 +2060,10 @@ function drawStyledText(ctx, text, xNorm, yNorm, fontSize, styleObj, timeSec) {
     const pulse = 1 + 0.08 * Math.sin(timeSec * 5);
     scaleX = scaleY = pulse;
   } else if (styleObj.anim === "shake") {
-    offsetX = Math.sin(timeSec * 38) * 7;
-    offsetY = Math.cos(timeSec * 44) * 5;
+    offsetX = Math.sin(timeSec * 38) * 7 * (ctx.canvas.height / 1920);
+    offsetY = Math.cos(timeSec * 44) * 5 * (ctx.canvas.height / 1920);
   } else if (styleObj.anim === "slideup") {
-    offsetY = Math.sin(clamp(timeSec * 4, 0, Math.PI)) * -14;
+    offsetY = Math.sin(clamp(timeSec * 4, 0, Math.PI)) * -14 * (ctx.canvas.height / 1920);
   } else if (styleObj.anim === "zoomout") {
     scaleX = scaleY = 1 + 0.12 * Math.max(0, 1 - (timeSec % 2));
   } else if (styleObj.anim === "fade") {
@@ -1898,10 +2136,11 @@ function drawSocialBar(ctx, timeSec) {
   if (!state.social.enabled) return;
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
+  const ui = H / 1920;
   const y = state.social.y * H;
   const handle = state.social.handle || "@CapudoOficial";
   const style = state.social.style;
-  const h = 86;
+  const h = Math.round(86 * ui);
 
   ctx.save();
   if (style === "metal-red") {
@@ -1924,17 +2163,47 @@ function drawSocialBar(ctx, timeSec) {
     ctx.beginPath(); ctx.roundRect(180, y - h/2, W - 360, h, 43); ctx.fill();
   }
 
-  ctx.font = "italic 900 44px system-ui, sans-serif";
+  ctx.font = `italic 900 ${Math.round(44 * (ctx.canvas.height / 1920))}px system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.lineWidth = 6; ctx.strokeStyle = "#000";
+  ctx.lineWidth = Math.max(2, 6 * (ctx.canvas.height / 1920)); ctx.strokeStyle = "#000";
   ctx.strokeText("▶ " + handle, W / 2, y + 2);
   ctx.fillStyle = "#FFFFFF";
   ctx.fillText("▶ " + handle, W / 2, y + 2);
   ctx.restore();
 }
 
-function drawFrameToCanvas(videoEl, canvas, nowSec, showSplitGuide = false) {
+function drawPreviewWatermark(ctx, nowSec) {
+  const img = window.__cfLogo;
+  if (!img) {
+    const im = new Image();
+    im.src = "./icon-192.png";
+    window.__cfLogo = im;
+    return;
+  }
+  if (!img.complete || !img.naturalWidth) return;
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const s = Math.round(W * 0.16);
+  const nx = 0.06 + 0.78 * ((Math.sin((nowSec || 0) * 0.42) + 1) / 2);
+  const ny = 0.08 + 0.72 * ((Math.cos((nowSec || 0) * 0.31) + 1) / 2);
+  const x = nx * (W - s);
+  const y = ny * (H - s);
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.drawImage(img, x, y, s, s);
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `900 ${Math.max(12, Math.round(s * 0.18))}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.strokeStyle = "rgba(0,0,0,0.8)";
+  ctx.lineWidth = 4;
+  ctx.strokeText("ClipFactory", x + s / 2, y + s + s * 0.22);
+  ctx.fillText("ClipFactory", x + s / 2, y + s + s * 0.22);
+  ctx.restore();
+}
+
+function drawFrameToCanvas(videoEl, canvas, nowSec, showSplitGuide = false, forPreview = false) {
   const ctx = canvas.getContext("2d");
   const W = canvas.width;
   const H = canvas.height;
@@ -1989,10 +2258,12 @@ function drawFrameToCanvas(videoEl, canvas, nowSec, showSplitGuide = false) {
     drawStyledText(ctx, state.hook.text, state.hook.x, state.hook.y, +($("hookSz")?.value) || 64, state.hook, nowSec);
   }
 
-  const activeCue = getActiveCaption(videoEl.currentTime || 0);
+  const activeCue = state.captionsEnabled ? getActiveCaption(videoEl.currentTime || 0) : null;
   if (activeCue && activeCue.text && activeCue.text.trim()) {
     drawStyledText(ctx, activeCue.text, state.capStyle.x, state.capStyle.y, +($("fontSz")?.value) || 48, state.capStyle, nowSec);
   }
+
+  if (forPreview) drawPreviewWatermark(ctx, nowSec || videoEl.currentTime || 0);
 }
 
 function startPreviewLoop() {
@@ -2055,7 +2326,7 @@ function startPreviewLoop() {
 
   const loop = (ts) => {
     if (!state.isExporting) {
-      drawFrameToCanvas(videoEl, canvas, (ts || 0) / 1000, true);
+      drawFrameToCanvas(videoEl, canvas, (ts || 0) / 1000, true, true);
     }
     requestAnimationFrame(loop);
   };
@@ -2063,12 +2334,23 @@ function startPreviewLoop() {
 }
 
 const TIER_MAP = {
-  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 3200000 },
-  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 4500000 },
-  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 2000000 },
-  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 3200000 },
-  "1440p60": { w: 1080, h: 1920, fps: 60, bps: 4800000 }
+  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 8000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 12000000 },
+  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 6500000 },
+  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 16000000 }
 };
+
+function hasWeeklyPlan() {
+  const sub = (typeof window.HUB !== "undefined" && window.HUB && window.HUB.sub) ? window.HUB.sub : null;
+  if (!sub || !sub.ativa) return false;
+  if (sub.fim && new Date(sub.fim).getTime() < Date.now()) return false;
+  return true;
+}
+
+function tierNeedsWeekly(key) {
+  return String(key || "").startsWith("1080") || String(key || "").startsWith("1440");
+}
 
 async function exportVerticalCut(opts = {}) {
   const videoEl = $("videoEl");
@@ -2081,13 +2363,17 @@ async function exportVerticalCut(opts = {}) {
   applyLoadedDuration(videoEl);
 
   const fmtInfo = getSelectedExportFormatInfo();
+  if (tierNeedsWeekly(fmtInfo.tierKey) && !hasWeeklyPlan()) {
+    alert("1080p e 2K só liberam com a assinatura de 7 dias ativa.");
+    return;
+  }
   let spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
   spec.fps = fmtInfo.fps;
 
-  if (isMobileDevice()) {
+  if (isMobileDevice() && !hasWeeklyPlan()) {
     spec.w = Math.min(spec.w, 720);
     spec.h = Math.min(spec.h, 1280);
-    spec.bps = Math.min(spec.bps, 2500000);
+    spec.bps = Math.min(spec.bps, 4500000);
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2099,6 +2385,10 @@ async function exportVerticalCut(opts = {}) {
     ? opts.endOverride
     : (state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + maxClipLen));
 
+  const lockedLen = chosenClipLen();
+  if (Number.isFinite(opts.startOverride) && endSec - startSec > 5) {
+    endSec = startSec + lockedLen;
+  }
   const actualDurationSec = Math.max(0.5, endSec - startSec);
 
   const offCanvas = document.createElement("canvas");
@@ -2150,6 +2440,10 @@ async function exportVerticalCut(opts = {}) {
     combinedStream = new MediaStream(tracks);
 
     const candidateMimeTypes = [
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D001E,mp4a.40.2",
+      "video/mp4;codecs=avc1,mp4a.40.2",
+      "video/mp4",
       "video/webm;codecs=vp9,opus",
       "video/webm;codecs=vp8,opus",
       "video/webm;codecs=vp8",
@@ -2161,7 +2455,7 @@ async function exportVerticalCut(opts = {}) {
     recorder = new MediaRecorder(combinedStream, {
       mimeType,
       videoBitsPerSecond: spec.bps,
-      audioBitsPerSecond: 128000
+      audioBitsPerSecond: 192000
     });
 
     const chunks = [];
@@ -2277,8 +2571,20 @@ async function exportVerticalCut(opts = {}) {
     try { combinedStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
     try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
 
-    const recExt = fmtInfo.isAvi ? "avi" : (isMp4Recording ? "mp4" : "webm");
+    let recExt = fmtInfo.isAvi ? "avi" : (isMp4Recording ? "mp4" : "webm");
     let finalBlob = isMp4Recording ? rawBlob : await fixWebmBlobDuration(rawBlob, actualDurationSec);
+    if (!fmtInfo.isAvi && recExt !== "mp4") {
+      try {
+        setExportLog("Convertendo para MP4 H.264 + AAC...", 92);
+        const fd = new FormData();
+        fd.append("file", finalBlob, "corte.webm");
+        const resp = await fetch(getDownloadApiBase() + "/api/remux-mp4", { method: "POST", body: fd });
+        if (resp.ok) {
+          finalBlob = await resp.blob();
+          recExt = "mp4";
+        }
+      } catch (e) {}
+    }
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;
 
@@ -2352,6 +2658,9 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   if ($("newVidBtn")) $("newVidBtn").onclick = resetToStep1;
+  document.querySelectorAll(".pubPreset").forEach(btn => {
+    btn.onclick = () => applyPublishPreset(btn.dataset.net);
+  });
   if ($("analyzeBtn")) $("analyzeBtn").onclick = analyzeMoments;
   if ($("exportBtn")) $("exportBtn").onclick = exportAndDownloadCurrent;
 

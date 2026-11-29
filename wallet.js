@@ -53,6 +53,7 @@ const HUB = {
   duracao: 30,
   deferredInstallPrompt: null,
 };
+window.HUB = HUB;
 
 function getSupabase() {
   if (!HUB.supabase && window.supabase) {
@@ -535,57 +536,8 @@ async function subscribeWeekly() {
 function injectHubCard() {
   if (!HUB.playerId) return;
   const col = document.querySelector("#editor > div:last-child");
-  if (!col || document.getElementById("hubCard")) return;
+  if (!col) return;
   injectPremiumPanel(col);
-  const card = document.createElement("div");
-  card.className = "card";
-  card.id = "hubCard";
-  card.innerHTML = `
-    <div class="card-h"><h2>💎 Hub WaveCombat — pacotes & geração</h2><button type="button" class="collapse-btn">▾</button></div>
-    <div class="card-body">
-      <div id="planCards" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:8px 0">
-        ${Object.entries(PLANOS).map(([k, p]) => `
-          <div class="planCard" data-plan="${k}" style="cursor:pointer;border:1px solid var(--border);border-radius:12px;padding:10px;text-align:center;background:var(--panel2)">
-            <div style="font-weight:800;font-size:13px">${k === "weekly" ? "⭐" : "🎬"} ${p.label}</div>
-            <div style="font-size:18px;font-weight:900;color:#ffd166;margin:4px 0">💎 ${p.custo}</div>
-            <div class="signal">${p.desc}</div>
-          </div>`).join("")}
-      </div>
-      <label>Duração de cada clipe</label>
-      <div class="row" style="gap:8px">
-        <button type="button" class="ghost small durBtn" data-dur="30" style="flex:1">⏱ 30 segundos</button>
-        <button type="button" class="ghost small durBtn" data-dur="60" style="flex:1">⏱ 60 segundos</button>
-      </div>
-      <div class="row" style="margin-top:10px;gap:8px">
-        <button type="button" id="hubStartBtn" style="flex:1">🎬 Gerar cortes (cobrança só no download)</button>
-        <button type="button" class="ghost small" id="hubBuySelectedBtn" style="flex:0 0 auto">💎 Comprar pacote</button>
-      </div>
-      <div id="hubJobInfo" class="signal" style="margin-top:8px"></div>
-      <div id="hubClips" style="margin-top:8px"></div>
-    </div>`;
-  col.insertBefore(card, col.children[1] || null);
-  if (typeof initCollapsibleCards === "function") initCollapsibleCards();
-
-  card.querySelectorAll(".planCard").forEach(pc => pc.onclick = () => {
-    HUB.plano = pc.dataset.plan;
-    card.querySelectorAll(".planCard").forEach(x => x.style.borderColor = "var(--border)");
-    pc.style.borderColor = "var(--accent)";
-    if (typeof updateHubButton === "function") updateHubButton();
-  });
-  card.querySelector(`.planCard[data-plan="${HUB.plano}"]`).style.borderColor = "var(--accent)";
-  card.querySelectorAll(".durBtn").forEach(b => b.onclick = () => {
-    HUB.duracao = +b.dataset.dur;
-    card.querySelectorAll(".durBtn").forEach(x => x.style.borderColor = "var(--border)");
-    b.style.borderColor = "var(--accent)";
-    if (typeof updateHubButton === "function") updateHubButton();
-  });
-  card.querySelector(`.durBtn[data-dur="${HUB.duracao}"]`).style.borderColor = "var(--accent)";
-  document.getElementById("hubStartBtn").onclick = startHubJob;
-  document.getElementById("hubBuySelectedBtn").onclick = () => {
-    if (HUB.plano === "weekly") subscribeWeekly();
-    else buyExtraPack(HUB.plano);
-  };
-  if (typeof updateHubButton === "function") updateHubButton();
 }
 
 function planoSel() { return PLANOS[HUB.plano] || PLANOS.pack5; }

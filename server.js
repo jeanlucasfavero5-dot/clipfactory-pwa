@@ -2,6 +2,10 @@ import express from "express";
 import cors from "cors";
 import multer from "multer";
 import { createClient } from "@supabase/supabase-js";
+import { spawn } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
 
 const app = express();
 const upload = multer({
@@ -482,6 +486,39 @@ app.post("/api/publish-clip", upload.single("video"), async (req, res) => {
 });
 
 app.get("/health", (_, res) => res.status(200).json({ ok: true }));
+
+app.post("/api/remux-mp4", upload.single("file"), (req, res) => {
+  if (!req.file) return res.status(400).json({ ok: false, error: "Arquivo ausente" });
+  const inPath = path.join(os.tmpdir(), `cf-in-${Date.now()}.bin`);
+  const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
+  fs.writeFileSync(inPath, req.file.buffer);
+  const args = [
+    "-y", "-i", inPath,
+    "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    "-r", "30", "-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M",
+    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+    "-movflags", "+faststart",
+    outPath
+  ];
+  const ff = spawn("ffmpeg", args, { stdio: "ignore" });
+  ff.on("error", () => {
+    try { fs.unlinkSync(inPath); } catch (_) {}
+    if (!res.headersSent) res.status(501).json({ ok: false, error: "ffmpeg indisponível" });
+  });
+  ff.on("close", (code) => {
+    try { fs.unlinkSync(inPath); } catch (_) {}
+    if (code !== 0 || !fs.existsSync(outPath)) {
+      try { fs.unlinkSync(outPath); } catch (_) {}
+      if (!res.headersSent) res.status(500).json({ ok: false, error: "Falha ao gerar MP4" });
+      return;
+    }
+    res.setHeader("Content-Type", "video/mp4");
+    res.setHeader("Content-Disposition", "attachment; filename=\"clipfactory.mp4\"");
+    const stream = fs.createReadStream(outPath);
+    stream.on("close", () => { try { fs.unlinkSync(outPath); } catch (_) {} });
+    stream.pipe(res);
+  });
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`ClipFactory API rodando na porta ${PORT}`));

@@ -340,10 +340,25 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
           </div>
           <p class="signal" id="segInfo" style="margin-top:4px"></p>
 
+          <label>Quantidade de cortes</label>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select id="genCount" style="flex:1;min-width:140px">
+              <option value="10">10 cortes</option>
+              <option value="20">20 cortes</option>
+              <option value="30">30 cortes</option>
+              <option value="40">40 cortes</option>
+              <option value="50">50 cortes</option>
+            </select>
+            <select id="genDur" style="flex:1;min-width:140px">
+              <option value="30">30 segundos</option>
+              <option value="60">60 segundos</option>
+            </select>
+          </div>
+
           <div class="ctlrow">
             <button class="ghost" id="swapBtn">⇅ Trocar cima/baixo</button>
             <button class="ghost" id="playBtn">▶ Prévia</button>
-            <button id="analyzeBtn">🧠 Analisar melhores momentos</button>
+            <button id="analyzeBtn">🎬 Gerar melhores momentos</button>
           </div>
         </div>
       </div>
@@ -351,7 +366,7 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
       <div class="card" id="cardMoments">
         <div class="card-h"><h2>3. Melhores momentos (heurístico)</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
-          <div id="clipList"><p class="signal">Clique em <b>Analisar melhores momentos</b> para gerar sugestões de corte com nota.</p></div>
+          <div id="clipList"><p class="signal">Clique em <b>Gerar melhores momentos</b> para criar os cortes de 30 ou 60 segundos.</p></div>
           <div class="row" style="margin-top:8px"><button class="ghost small" id="downloadAllLocalBtn" style="display:none">⬇ Baixar todos os clipes</button></div>
           <div class="formula">
             <b>Como a nota é calculada</b> (0–100, janela deslizante de cortes):<br>
@@ -380,7 +395,7 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
         <div class="card-h"><h2>5. Barrinha Social & @ Personalizado</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
           <label class="chk-inline">
-            <input type="checkbox" id="socialToggle" checked> Ativar Barrinha Social
+            <input type="checkbox" id="socialToggle"> Ativar Barrinha Social
           </label>
           <div class="row" style="margin-top:8px">
             <div>
@@ -419,6 +434,9 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
       <div class="card" id="cardCap">
         <div class="card-h"><h2>6. Legenda (50+ presets)</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
+          <label class="chk-inline">
+            <input type="checkbox" id="capToggle"> Ativar legendas
+          </label>
           <label>Presets de estilo (fonte + cor + fundo + animação)</label>
           <div class="presetGrid" id="capPresets"></div>
           <label>Fonte</label>
@@ -529,18 +547,25 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
       <div class="card" id="cardExport">
         <div class="card-h"><h2>8. Exportar</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
+          <label>Publicar como</label>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="ghost small pubPreset" data-net="tiktok">TikTok</button>
+            <button type="button" class="ghost small pubPreset" data-net="reels">Reels</button>
+            <button type="button" class="ghost small pubPreset" data-net="shorts">Shorts</button>
+            <button type="button" class="ghost small pubPreset" data-net="kwai">Kwai</button>
+          </div>
           <label>Formato</label>
           <select id="expMode">
-            <option value="fast">WebM vertical — rápido, queima legenda + gancho (recomendado)</option>
-            <option value="avi">AVI vertical (30 / 60 fps) — queima legenda + gancho</option>
+            <option value="mp4" selected>MP4 vertical H.264 — aceito em TikTok, Reels, Shorts e Kwai</option>
+            <option value="avi">AVI vertical (30 / 60 fps)</option>
           </select>
           <label>Resolução e FPS</label>
           <select id="expTier">
-            <option value="1080p30">1080 × 1920 · 30 fps</option>
-            <option value="1080p60">1080 × 1920 · 60 fps</option>
-            <option value="720p30">720 × 1280 · 30 fps</option>
+            <option value="720p30" selected>720 × 1280 · 30 fps</option>
             <option value="720p60">720 × 1280 · 60 fps</option>
-            <option value="1440p60">⭐ 1440 × 2560 (2K vertical) · 60 fps</option>
+            <option value="1080p30">1080 × 1920 · 30 fps · plano 7 dias</option>
+            <option value="1080p60">1080 × 1920 · 60 fps · plano 7 dias</option>
+            <option value="1440p60">1440 × 2560 (2K) · 60 fps · plano 7 dias</option>
           </select>
           <button id="exportBtn" style="width:100%;margin-top:12px">⬇ Exportar corte vertical</button>
           <div id="expProg"><div id="expProgIn"></div></div>
@@ -553,14 +578,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.034</div>
+<div id="appVersion">v0.036</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.034";
+  window.CLIPFACTORY_VERSION = "0.036";
 })();
 </script>
 <script>
@@ -597,7 +622,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.034";
+  const ver = window.CLIPFACTORY_VERSION || "0.036";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -608,7 +633,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.035
+   ENVIO LOCAL — v0.036
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)

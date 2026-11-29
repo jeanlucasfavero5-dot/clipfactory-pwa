@@ -258,7 +258,7 @@ input:focus{
   <div class="brand">
     <div class="brand-badge">WaveCombat Hub</div>
     <h1>Clip<span>Factory</span></h1>
-    <p>Acesse com sua conta do Hub ou entre no modo local</p>
+    <p>Entre com sua conta do Hub. Sem conta, crie uma para acessar.</p>
   </div>
 
   <section id="updateBanner" aria-live="polite">
@@ -283,7 +283,7 @@ input:focus{
     <button type="submit" class="btn-primary" id="loginBtn">Entrar no ClipFactory</button>
   </form>
 
-  <button type="button" class="btn-secondary" id="localModeBtn">Entrar no modo local (sem conta)</button>
+  <a class="btn-secondary" id="createAccountBtn" href="https://wavecombat-hub.onrender.com/#inicio" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none">Criar conta no Hub</a>
   <button type="button" class="btn-install" id="installPwaBtn" style="display:none">📲 Instalar aplicativo</button>
 
   <div class="msg" id="msgBox"></div>
@@ -296,13 +296,13 @@ input:focus{
   </div>
 </div>
 
-<div id="appVersion">v0.037</div>
+<div id="appVersion">v0.038</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.037";
+  window.CLIPFACTORY_VERSION = "0.038";
 })();
 </script>
 <script>
@@ -339,7 +339,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.037";
+  const ver = window.CLIPFACTORY_VERSION || "0.038";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -348,7 +348,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script>
 "use strict";
 
-const APP_VERSION = "0.037";
+const APP_VERSION = "0.038";
 const SUPABASE_URL = "https://ipqjeacdfiomcxfuixdj.supabase.co";
 const SUPABASE_KEY = "sb_publishable_EWW84q_43YbOvMwB_Rua-A_X465PbLP";
 
@@ -356,7 +356,6 @@ const msgBox = document.getElementById("msgBox");
 const userInput = document.getElementById("userInput");
 const passInput = document.getElementById("passInput");
 const loginBtn = document.getElementById("loginBtn");
-const localModeBtn = document.getElementById("localModeBtn");
 const updateBanner = document.getElementById("updateBanner");
 const updateBtn = document.getElementById("updateBtn");
 const remoteVerLabel = document.getElementById("remoteVerLabel");
@@ -551,10 +550,6 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     loginBtn.disabled = false;
     loginBtn.textContent = "Entrar no ClipFactory";
   }
-});
-
-localModeBtn.addEventListener("click", () => {
-  goToEditor("", "Modo Local");
 });
 
 try {

@@ -711,65 +711,6 @@ function loadVideoFile(file) {
   };
 }
 
-function getDownloadApiBases() {
-  const fromUrl = new URLSearchParams(window.location.search).get("api");
-  let stored = null;
-  try { stored = localStorage.getItem("cf_api_base"); } catch (_) {}
-  const fallback = "https://clipfactory-apibaixar.onrender.com";
-  const primary = String(
-    fromUrl || stored || (typeof window.HUB !== "undefined" && window.HUB.apiBase) || fallback
-  ).replace(/\/+$/, "");
-  const bases = [primary];
-  if (!bases.includes(fallback)) bases.push(fallback);
-  return bases;
-}
-
-// Compatibilidade com chamadas existentes
-function getDownloadApiBase() {
-  return getDownloadApiBases()[0];
-}
-
-async function fetchVideoBlobViaApi(targetUrl, rangeCfg) {
-  const params = new URLSearchParams({
-    url: targetUrl,
-    start_sec: String(Math.max(0, Math.round(rangeCfg.startSec || 0))),
-    end_sec: String(Math.max(5, Math.round(rangeCfg.endSec || 1800))),
-    full_if_shorter: rangeCfg.fullIfShorter ? "true" : "false"
-  });
-  // Live do YouTube (ex.: youtube.com/live/...) grava do início da transmissão
-  if (/\/live\//i.test(targetUrl) || /youtube\.com\/live/i.test(targetUrl)) {
-    params.set("live", "true");
-  }
-
-  let lastErr = null;
-  for (const base of getDownloadApiBases()) {
-    const endpoint = `${base}/api/download?${params.toString()}`;
-    try {
-      const resp = await fetch(endpoint, { method: "GET" });
-      if (!resp.ok) {
-        let detail = `Erro HTTP ${resp.status} na API de download.`;
-        try {
-          const errJson = await resp.json();
-          if (errJson && errJson.detail) detail = String(errJson.detail);
-        } catch (_) {}
-        lastErr = new Error(detail);
-        continue;
-      }
-      const blob = await resp.blob();
-      if (!blob || blob.size === 0) {
-        lastErr = new Error("A API retornou um arquivo vazio.");
-        continue;
-      }
-      const disp = resp.headers.get("Content-Disposition") || "";
-      const fileName = parseFilenameFromDisposition(disp, "clipfactory_download.mp4");
-      return { blob, fileName };
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr || new Error("Nenhuma API de download respondeu.");
-}
-
 function setLinkStatusMessage(msg, mode = "") {
   const targets = [$("step1UrlStatus"), $("editorSourceStatus")];
   targets.forEach(el => {
@@ -784,36 +725,6 @@ function isPlatformOrStreamUrl(parsedUrl) {
     /\.(m3u8|mpd)(\?|$)/i.test(parsedUrl.pathname) ||
     /(youtube\.com|youtu\.be|twitch\.tv|tiktok\.com|kwai\.com|instagram\.com|facebook\.com|fb\.watch|kick\.com)/i.test(parsedUrl.hostname)
   );
-}
-
-async function fetchVideoBlobViaApi(targetUrl, rangeCfg) {
-  const apiBase = getDownloadApiBase();
-  const params = new URLSearchParams({
-    url: targetUrl,
-    start_sec: String(Math.max(0, Math.round(rangeCfg.startSec || 0))),
-    end_sec: String(Math.max(5, Math.round(rangeCfg.endSec || 1800))),
-    full_if_shorter: rangeCfg.fullIfShorter ? "true" : "false"
-  });
-  const endpoint = `${apiBase}/api/download?${params.toString()}`;
-
-  const resp = await fetch(endpoint, { method: "GET" });
-  if (!resp.ok) {
-    let detail = `Erro HTTP ${resp.status} na API de download.`;
-    try {
-      const errJson = await resp.json();
-      if (errJson && errJson.detail) detail = String(errJson.detail);
-    } catch (_) {}
-    throw new Error(detail);
-  }
-
-  const blob = await resp.blob();
-  if (!blob || blob.size === 0) {
-    throw new Error("A API retornou um arquivo vazio.");
-  }
-
-  const disp = resp.headers.get("Content-Disposition") || "";
-  const fileName = parseFilenameFromDisposition(disp, "clipfactory_download.mp4");
-  return { blob, fileName };
 }
 
 async function loadVideoFromUrl(rawUrl, rangeCfg = null) {
@@ -1307,10 +1218,9 @@ function renderHeatmap(scores) {
   });
 }
 
-async function chosenClipLen() {
+function chosenClipLen() {
   const fromUi = Number($("genDur")?.value || 0);
   if (fromUi === 30 || fromUi === 60) return fromUi;
-  if (typeof window.HUB !== "undefined" && window.HUB && window.HUB.duracao) return Number(window.HUB.duracao) || 30;
   return 30;
 }
 
@@ -1356,7 +1266,8 @@ function contextTitleAndTags(signals, start, end, pos) {
 
 async function sampleMotionSeries(videoEl, startSec, endSec) {
   const span = Math.max(1, endSec - startSec);
-  const step = Math.max(0.8, Math.min(2.2, span / 280));
+  const maxSamples = 32;
+  const step = Math.max(1, span / maxSamples);
   const c = document.createElement("canvas");
   c.width = 48;
   c.height = 27;
@@ -1447,16 +1358,17 @@ async function analyzeMoments() {
   btn.textContent = "⏳ Gerando melhores momentos...";
 
   const mediaDur = resolveVideoDuration(videoEl);
-  const clipLen = chosenClipLen();
+  const clipLenRequested = chosenClipLen();
   const clipTargetCount = chosenClipCount();
   let startSec = state.segStart || 0;
   let endSec = state.segEnd || mediaDur;
-  if (!(mediaDur > clipLen)) {
+  if (!(mediaDur >= 8)) {
     btn.disabled = false;
     btn.textContent = "🎬 Gerar melhores momentos";
     alert("O vídeo ainda não tem duração suficiente para cortar. Espere carregar e tente de novo.");
     return;
   }
+  const clipLen = mediaDur < clipLenRequested ? Math.max(8, Math.floor(mediaDur)) : clipLenRequested;
   if (startSec >= mediaDur - 1 || endSec - startSec < clipLen) {
     startSec = Math.max(0, mediaDur - Math.min(state.maxSegSec, mediaDur));
     endSec = mediaDur;
@@ -1470,10 +1382,16 @@ async function analyzeMoments() {
   if ($("segInfo")) {
     $("segInfo").textContent = `Janela ativa: ${fmt(startSec)} até ${fmt(endSec)} (${Math.max(1, Math.round((endSec - startSec) / 60))} min).`;
   }
-  if (typeof window.HUB !== "undefined" && window.HUB) window.HUB.duracao = clipLen;
+  if (typeof window.HUB !== "undefined" && window.HUB) window.HUB.duracao = clipLenRequested;
 
   const windowSpan = Math.max(clipLen, endSec - startSec);
+  if ($("clipList")) {
+    $("clipList").innerHTML = `<p class="signal">Gerando cortes de ${clipLenRequested}s. A lista entra aqui em seguida.</p>`;
+  }
+  const momentsCard = $("cardMoments");
+  if (momentsCard) momentsCard.classList.remove("collapsed");
 
+  try {
   let audioEnvelope = null;
   try {
     if (state.file && state.file.size <= 180 * 1024 * 1024) {
@@ -1523,7 +1441,13 @@ async function analyzeMoments() {
   }
 
   btn.textContent = "⏳ Medindo movimento...";
-  const motionSeries = await sampleMotionSeries(videoEl, startSec, endSec);
+  let motionSeries = [];
+  try {
+    motionSeries = await sampleMotionSeries(videoEl, startSec, endSec);
+  } catch (motionErr) {
+    console.warn("Movimento:", motionErr);
+    motionSeries = [];
+  }
 
   const step = Math.max(2, Math.min(clipLen * 0.45, Math.max(2, (windowSpan - clipLen) / Math.max(12, clipTargetCount * 3))));
   const candidates = [];
@@ -1632,6 +1556,10 @@ async function analyzeMoments() {
   }
   topClips.sort((a, b) => a.start - b.start);
 
+  state.clips = topClips;
+  renderClipList();
+  if ($("clipList")) $("clipList").scrollIntoView({ behavior: "smooth", block: "nearest" });
+
   for (let i = 0; i < topClips.length; i++) {
     topClips[i].idx = i + 1;
     topClips[i].thumb = await captureThumbnailAt(topClips[i].start + Math.min(1.2, clipLen * 0.2));
@@ -1640,9 +1568,15 @@ async function analyzeMoments() {
   state.clips = topClips;
   renderClipList();
   if (topClips.length > 0) selectClip(topClips[0]);
-
-  btn.disabled = false;
-  btn.textContent = "🎬 Gerar melhores momentos";
+  } catch (err) {
+    console.error("analyzeMoments:", err);
+    if ($("clipList")) {
+      $("clipList").innerHTML = `<p class="signal">Não foi possível listar os cortes: ${String((err && err.message) || err)}</p>`;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🎬 Gerar melhores momentos";
+  }
 }
 
 function selectClip(clip) {
@@ -2428,12 +2362,12 @@ async function exportVerticalCut(opts = {}) {
   const startSec = Number.isFinite(opts.startOverride)
     ? opts.startOverride
     : (state.activeClip ? state.activeClip.start : (videoEl.currentTime || 0));
-  const endSec = Number.isFinite(opts.endOverride)
+  let endSec = Number.isFinite(opts.endOverride)
     ? opts.endOverride
     : (state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + maxClipLen));
 
   const lockedLen = chosenClipLen();
-  if (Number.isFinite(opts.startOverride) && endSec - startSec > 5) {
+  if (!Number.isFinite(opts.endOverride) && Number.isFinite(opts.startOverride) && endSec - startSec > 5) {
     endSec = startSec + lockedLen;
   }
   const actualDurationSec = Math.max(0.5, endSec - startSec);

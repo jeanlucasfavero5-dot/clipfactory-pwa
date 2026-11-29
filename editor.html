@@ -265,6 +265,19 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </style>
 </head>
 <body>
+<script>
+(function () {
+  try {
+    var saved = JSON.parse(sessionStorage.getItem("cf_session_user") || "null");
+    var id = saved && String(saved.id_jogador || "");
+    if (!id || id === "LOCAL") {
+      window.location.replace("./login.html" + (window.location.search || ""));
+    }
+  } catch (e) {
+    window.location.replace("./login.html");
+  }
+})();
+</script>
 <header>
   <div class="logo">Clip<span>Factory</span></div>
   <div class="tag">cortes verticais • câmera + jogo</div>
@@ -272,7 +285,7 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
   <button class="ghost" id="installPwaBtn" title="Instalar aplicativo">📲 Instalar app</button>
   <a class="follow-btn" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">▶ SIGA O CRIADOR</a>
   <button class="ghost small" id="newVidBtn">↺ Novo vídeo</button>
-  <a href="./login.html" class="ghost small" style="text-decoration:none;display:inline-flex;align-items:center">Sair</a>
+  <a href="./login.html" class="ghost small" style="text-decoration:none;display:inline-flex;align-items:center" onclick="try{sessionStorage.removeItem('cf_session_user')}catch(e){}">Sair</a>
 </header>
 
 <main>
@@ -578,14 +591,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.037</div>
+<div id="appVersion">v0.038</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.037";
+  window.CLIPFACTORY_VERSION = "0.038";
 })();
 </script>
 <script>
@@ -622,7 +635,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.037";
+  const ver = window.CLIPFACTORY_VERSION || "0.038";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -633,7 +646,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.037
+   ENVIO LOCAL — v0.038
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)

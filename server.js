@@ -493,7 +493,9 @@ app.post("/api/remux-mp4", upload.single("file"), (req, res) => {
   const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
   fs.writeFileSync(inPath, req.file.buffer);
   const args = [
-    "-y", "-i", inPath,
+    "-y",
+    "-fflags", "+genpts",
+    "-i", inPath,
     "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
     "-r", "30", "-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M",
     "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",

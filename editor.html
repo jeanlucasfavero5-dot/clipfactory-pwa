@@ -591,14 +591,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.038</div>
+<div id="appVersion">v0.039</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.038";
+  window.CLIPFACTORY_VERSION = "0.039";
 })();
 </script>
 <script>
@@ -635,7 +635,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.038";
+  const ver = window.CLIPFACTORY_VERSION || "0.039";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -646,7 +646,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.038
+   ENVIO LOCAL — v0.039
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)

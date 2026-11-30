@@ -290,13 +290,13 @@ function buildAviFromJpegFrames(frames, width, height, fps) {
     const pad = jpg.length % 2 === 1 ? 1 : 0;
     const chunkSize = 8 + jpg.length + pad;
     const chunk = new Uint8Array(chunkSize);
-    writeStr(chunk, 0, "00db");
+    writeStr(chunk, 0, "00dc");
     new DataView(chunk.buffer).setUint32(4, jpg.length, true);
     chunk.set(jpg, 8);
     moviParts.push(chunk);
 
     indexEntries.push({
-      chunkId: "00db",
+      chunkId: "00dc",
       flags: 0x10,
       offset: moviDataSize,
       size: jpg.length
@@ -330,6 +330,10 @@ function buildAviFromJpegFrames(frames, width, height, fps) {
   writeU32(strhView, 32, frames.length);
   writeU32(strhView, 36, width * height * 3);
   writeU32(strhView, 40, 10000);
+  strhView.setInt16(48, 0, true);
+  strhView.setInt16(50, 0, true);
+  strhView.setInt16(52, Math.min(width, 32767), true);
+  strhView.setInt16(54, Math.min(height, 32767), true);
 
   const strfData = new Uint8Array(40);
   const strfView = new DataView(strfData.buffer);
@@ -1232,36 +1236,53 @@ function chosenClipCount() {
 function contextTitleAndTags(signals, start, end, pos) {
   const a = signals.audio_peak || 0;
   const m = signals.motion || 0;
-  const intense = a * 0.62 + m * 0.38;
-  const pool = (typeof ALL_HOOK_IDEAS !== "undefined" && ALL_HOOK_IDEAS.length) ? ALL_HOOK_IDEAS : ["CLUTCH NESSE TRECHO"];
-  const tagsPool = (typeof VIRAL_HASHTAGS !== "undefined" && VIRAL_HASHTAGS.length) ? VIRAL_HASHTAGS : ["#clutch #fy #viral"];
-  let bucket = 0;
-  if (intense > 0.82) bucket = 0;
-  else if (a > m + 0.12) bucket = 1;
-  else if (m > a + 0.12) bucket = 2;
-  else if (pos > 0.75) bucket = 3;
-  else if (pos < 0.2) bucket = 4;
-  else bucket = 5;
-  const titles = [
-    "CLUTCH NO AUGE — ÁUDIO E AÇÃO NO TALO",
-    "O GRITO ENTREGOU ESSE MOMENTO",
-    "A AÇÃO DISPARA NESSE TRECHO",
-    "O MELHOR FECHOU NO FINAL DA JANELA",
-    "A PARTIDA AQUECE BEM AQUI",
-    "TRECHO FORTE NO MEIO DA LIVE"
-  ];
-  const title = titles[bucket] || pool[Math.floor(intense * (pool.length - 1))];
-  const tag = tagsPool[(bucket * 7 + Math.round(intense * 10)) % tagsPool.length];
+  const speech = signals.speech || 0;
   const mm = Math.floor(start / 60);
   const ss = String(Math.floor(start % 60)).padStart(2, "0");
+  const clock = `${mm}:${ss}`;
+  const lenSec = Math.max(1, Math.round((end || start) - start));
+  const pool = (typeof VIRAL_HASHTAGS !== "undefined" && VIRAL_HASHTAGS.length) ? VIRAL_HASHTAGS : ["#gameplay #live #fyp"];
+  let title = `JOGADA AOS ${clock}`;
+  let tags = ["#gameplay", "#live", "#fyp"];
+  if (signals.said) {
+    title = `FALOU "${String(signals.said).toUpperCase()}" AOS ${clock}`;
+    tags = ["#clutch", "#live", "#fyp", "#gaming"];
+  } else if (speech > 0.62 && a > 0.55) {
+    title = `FALA E GRITO AOS ${clock}`;
+    tags = ["#reacao", "#live", "#fyp", "#gaming"];
+  } else if (speech > 0.5) {
+    title = `TRECHO COM FALA AOS ${clock}`;
+    tags = ["#live", "#gameplay", "#shorts", "#fyp"];
+  } else if (m > a + 0.08 && m > 0.4) {
+    title = `CENA MUDOU FORTE AOS ${clock}`;
+    tags = ["#highlight", "#gameplay", "#fyp", "#fy"];
+  } else if (a > 0.72) {
+    title = `PICO DE ÁUDIO AOS ${clock}`;
+    tags = ["#reacao", "#clutch", "#live", "#fyp"];
+  } else if (pos > 0.75) {
+    title = `FECHO DA JANELA AOS ${clock}`;
+    tags = ["#clutch", "#highlight", "#fyp", "#gaming"];
+  } else if (pos < 0.2) {
+    title = `COMEÇO FORTE AOS ${clock}`;
+    tags = ["#gameplay", "#live", "#fy", "#fyp"];
+  }
+  const extra = String(pool[Math.floor(start) % pool.length] || "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 3);
+  const hashtags = [];
+  [...tags, ...extra].forEach((tag) => {
+    const clean = tag.startsWith("#") ? tag : `#${tag}`;
+    if (!hashtags.includes(clean)) hashtags.push(clean);
+  });
   const why = signals.said
-    ? `Falou "${signals.said}" aos ${mm}:${ss}`
-    : (signals.speech || 0) > 0.62
-      ? `Fala forte + ação aos ${mm}:${ss}`
-      : (signals.motion || 0) > (signals.audio_peak || 0)
-        ? `Troca de cena forte aos ${mm}:${ss}`
-        : `Pico de áudio aos ${mm}:${ss}`;
-  return { title, hashtags: tag.split(/\s+/).filter(Boolean), why };
+    ? `Falou "${signals.said}" aos ${clock} · corte de ${lenSec}s`
+    : speech > 0.5
+      ? `Fala detectada aos ${clock} · corte de ${lenSec}s`
+      : m > a
+        ? `Troca de cena aos ${clock} · corte de ${lenSec}s`
+        : `Pico de áudio aos ${clock} · corte de ${lenSec}s`;
+  return { title, hashtags: hashtags.slice(0, 8), why };
 }
 
 async function sampleMotionSeries(videoEl, startSec, endSec) {
@@ -2333,6 +2354,64 @@ function tierNeedsWeekly(key) {
   return String(key || "").startsWith("1080") || String(key || "").startsWith("1440");
 }
 
+function frameLooksVisible(canvas) {
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const w = 24;
+    const h = 24;
+    const x = Math.max(0, Math.floor(canvas.width / 2 - w / 2));
+    const y = Math.max(0, Math.floor(canvas.height / 2 - h / 2));
+    const data = ctx.getImageData(x, y, w, h).data;
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      sum += data[i] + data[i + 1] + data[i + 2];
+      n++;
+    }
+    return n > 0 && (sum / n) > 12;
+  } catch (e) {
+    return true;
+  }
+}
+
+async function seekVideoExactly(videoEl, targetSec, maxDur) {
+  const limit = Math.max(0, (maxDur || targetSec) - 0.05);
+  const target = clamp(targetSec, 0, limit);
+  let landed = videoEl.currentTime || 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { videoEl.pause(); } catch (e) {}
+    const before = videoEl.currentTime;
+    videoEl.currentTime = target;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener("seeked", finish);
+        resolve();
+      };
+      videoEl.addEventListener("seeked", finish);
+      if (Math.abs((videoEl.currentTime || 0) - target) < 0.35 && videoEl.currentTime !== before) finish();
+      setTimeout(finish, 5000);
+    });
+    landed = videoEl.currentTime || 0;
+    if (videoEl.readyState >= 2 && Math.abs(landed - target) < 0.9) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        if (typeof videoEl.requestVideoFrameCallback === "function") {
+          videoEl.requestVideoFrameCallback(() => finish());
+          setTimeout(finish, 800);
+        } else {
+          setTimeout(finish, 120);
+        }
+      });
+      return videoEl.currentTime || landed;
+    }
+  }
+  return landed;
+}
+
 async function exportVerticalCut(opts = {}) {
   const videoEl = $("videoEl");
   if ((!state.file && !state.videoUrl) || !videoEl.src) {
@@ -2351,10 +2430,11 @@ async function exportVerticalCut(opts = {}) {
   let spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
   spec.fps = fmtInfo.fps;
 
-  if (isMobileDevice() && !hasWeeklyPlan()) {
+  if (isMobileDevice()) {
     spec.w = Math.min(spec.w, 720);
     spec.h = Math.min(spec.h, 1280);
-    spec.bps = Math.min(spec.bps, 4500000);
+    spec.fps = Math.min(spec.fps, 30);
+    spec.bps = Math.min(spec.bps, 2500000);
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2421,14 +2501,14 @@ async function exportVerticalCut(opts = {}) {
     combinedStream = new MediaStream(tracks);
 
     const candidateMimeTypes = [
+      "video/webm;codecs=vp8,opus",
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8",
+      "video/webm",
       "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
       "video/mp4;codecs=avc1.4D001E,mp4a.40.2",
       "video/mp4;codecs=avc1,mp4a.40.2",
-      "video/mp4",
-      "video/webm;codecs=vp9,opus",
-      "video/webm;codecs=vp8,opus",
-      "video/webm;codecs=vp8",
-      "video/webm"
+      "video/mp4"
     ];
     const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
     const isMp4Recording = mimeType.indexOf("mp4") !== -1;
@@ -2450,93 +2530,121 @@ async function exportVerticalCut(opts = {}) {
 
     videoEl.muted = false;
     videoEl.volume = 1.0;
-    videoEl.currentTime = clamp(startSec, 0, Math.max(0, maxDur - 0.2));
-    await new Promise(r => {
-      if (Math.abs(videoEl.currentTime - startSec) < 0.25 && videoEl.readyState >= 2) {
-        return r();
-      }
-      const onSeek = () => {
-        videoEl.removeEventListener("seeked", onSeek);
-        r();
-      };
-      videoEl.addEventListener("seeked", onSeek);
-      setTimeout(() => {
-        videoEl.removeEventListener("seeked", onSeek);
-        r();
-      }, 1500);
-    });
+    try { await videoEl.play(); } catch (e) {}
+    try { videoEl.pause(); } catch (e) {}
 
-    recorder.start(200);
-    await videoEl.play().catch(() => {});
+    setExportLog(`Buscando ${fmt(startSec)} no vídeo...`, 12);
+    const landed = await seekVideoExactly(videoEl, startSec, maxDur);
+    if (Math.abs(landed - startSec) > 1.5) {
+      throw new Error("O navegador não conseguiu chegar em " + fmt(startSec) + ". Escolha outro corte ou um vídeo mais curto.");
+    }
+
+    drawFrameToCanvas(videoEl, offCanvas, landed, false);
+    const pictureDeadline = performance.now() + 2500;
+    while (!frameLooksVisible(offCanvas) && performance.now() < pictureDeadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || landed, false);
+    }
+
+    const pushAviFrame = () => {
+      if (!fmtInfo.isAvi || !frameLooksVisible(offCanvas)) return;
+      const dataUrl = offCanvas.toDataURL("image/jpeg", 0.62);
+      const b64 = dataUrl.split(",")[1];
+      if (!b64) return;
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      aviFrames.push(bytes);
+    };
+
+    recorder.start(250);
+    let mode = "play";
+    try {
+      await videoEl.play();
+    } catch (e) {
+      mode = "step";
+    }
+    if (videoEl.paused) {
+      try { await videoEl.play(); } catch (e) { mode = "step"; }
+    }
 
     let lastUiUpdate = 0;
     let lastAviFrameMs = 0;
-    const aviFrameIntervalMs = 1000 / spec.fps;
+    const aviEveryMs = 125;
+    const wallStart = performance.now();
+    let lastCt = videoEl.currentTime || landed;
+    let lastMove = wallStart;
+    let stepT = landed;
 
-    const stepFrame = () => {
-      if (videoEl.paused || videoEl.ended || videoEl.currentTime >= endSec) return;
-      drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime, false);
-
+    while (performance.now() - wallStart < (actualDurationSec + 30) * 1000) {
       const nowMs = performance.now();
-      if (fmtInfo.isAvi && (nowMs - lastAviFrameMs >= aviFrameIntervalMs * 0.85)) {
-        lastAviFrameMs = nowMs;
-        const dataUrl = offCanvas.toDataURL("image/jpeg", 0.82);
-        const b64 = dataUrl.split(",")[1];
-        if (b64) {
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          aviFrames.push(bytes);
+      if (mode === "play") {
+        if (videoEl.ended || videoEl.currentTime >= endSec - 0.05) break;
+        if (videoEl.paused && videoEl.currentTime < endSec - 0.08) {
+          try { await videoEl.play(); } catch (e) { mode = "step"; }
+          if (videoEl.paused) {
+            mode = "step";
+            stepT = videoEl.currentTime || stepT;
+          }
         }
-      }
-
-      if (nowMs - lastUiUpdate > 160) {
-        lastUiUpdate = nowMs;
-        const pct = 10 + clamp(((videoEl.currentTime - startSec) / actualDurationSec) * 82, 0, 82);
-        setExportLog(`Renderizando ${spec.fps}fps · ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`, pct);
-      }
-    };
-
-    await new Promise((resolve) => {
-      let finished = false;
-      let rafToken = 0;
-      let rvfcId = 0;
-
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        if (rafToken) cancelAnimationFrame(rafToken);
-        if (rvfcId && typeof videoEl.cancelVideoFrameCallback === "function") {
-          try { videoEl.cancelVideoFrameCallback(rvfcId); } catch (e) {}
+        if (videoEl.readyState >= 2) {
+          drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime, false);
         }
-        resolve();
-      };
-
-      const onFrame = () => {
-        if (finished || videoEl.paused || videoEl.ended || videoEl.currentTime >= endSec) {
-          finish();
-          return;
+        if (videoEl.currentTime > lastCt + 0.04) {
+          lastCt = videoEl.currentTime;
+          lastMove = nowMs;
+        } else if (nowMs - lastMove > 2000 && nowMs - wallStart > 1500) {
+          mode = "step";
+          stepT = videoEl.currentTime || landed;
+          try { videoEl.pause(); } catch (e) {}
+          setExportLog("A reprodução travou. Seguindo quadro a quadro até completar o corte...", 36);
         }
-        stepFrame();
-        if (typeof videoEl.requestVideoFrameCallback === "function") {
-          rvfcId = videoEl.requestVideoFrameCallback(onFrame);
-        } else {
-          rafToken = requestAnimationFrame(onFrame);
+        if (fmtInfo.isAvi && nowMs - lastAviFrameMs >= aviEveryMs) {
+          lastAviFrameMs = nowMs;
+          pushAviFrame();
         }
-      };
-
-      stepFrame();
-      if (typeof videoEl.requestVideoFrameCallback === "function") {
-        rvfcId = videoEl.requestVideoFrameCallback(onFrame);
+        if (nowMs - lastUiUpdate > 160) {
+          lastUiUpdate = nowMs;
+          const pct = 10 + clamp(((videoEl.currentTime - landed) / actualDurationSec) * 78, 0, 78);
+          setExportLog(`Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`, pct);
+        }
+        await new Promise((r) => requestAnimationFrame(r));
       } else {
-        rafToken = requestAnimationFrame(onFrame);
+        if (stepT >= endSec - 0.04) break;
+        const frameStarted = performance.now();
+        const seekTo = Math.min(stepT, endSec);
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            videoEl.removeEventListener("seeked", finish);
+            resolve();
+          };
+          videoEl.addEventListener("seeked", finish);
+          videoEl.currentTime = seekTo;
+          setTimeout(finish, 450);
+        });
+        drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || seekTo, false);
+        if (fmtInfo.isAvi && performance.now() - lastAviFrameMs >= aviEveryMs) {
+          lastAviFrameMs = performance.now();
+          pushAviFrame();
+        }
+        const shown = videoEl.currentTime || seekTo;
+        if (performance.now() - lastUiUpdate > 160) {
+          lastUiUpdate = performance.now();
+          const pct = 10 + clamp(((shown - landed) / actualDurationSec) * 78, 0, 78);
+          setExportLog(`Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`, pct);
+        }
+        const spent = performance.now() - frameStarted;
+        const lag = (shown - landed) * 1000 - (performance.now() - wallStart);
+        if (lag > 20) await new Promise((r) => setTimeout(r, Math.min(lag, 200)));
+        stepT += lag < -250 ? Math.max(0.2, spent / 1000) : 0.1;
       }
+    }
 
-      videoEl.addEventListener("ended", finish, { once: true });
-      setTimeout(finish, Math.ceil((actualDurationSec * 2 + 6) * 1000));
-    });
-
-    videoEl.pause();
+    const playedSec = Math.max(0.4, Math.min(actualDurationSec, (mode === "step" ? stepT : videoEl.currentTime) - landed));
+    try { videoEl.pause(); } catch (e) {}
     if (recorder.state !== "inactive") {
       try { recorder.requestData(); } catch (e) {}
       recorder.stop();
@@ -2544,7 +2652,8 @@ async function exportVerticalCut(opts = {}) {
     const rawBlob = await donePromise;
     chunks.length = 0;
 
-    const thumbDataUrl = await captureThumbnailAt(startSec + Math.min(0.8, actualDurationSec * 0.25));
+    let thumbDataUrl = null;
+    try { thumbDataUrl = offCanvas.toDataURL("image/jpeg", 0.72); } catch (e) {}
 
     try { audioSource?.disconnect(audioDest); } catch (e) {}
     try { audioDest?.disconnect(); } catch (e) {}
@@ -2552,40 +2661,45 @@ async function exportVerticalCut(opts = {}) {
     try { combinedStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
     try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
 
-    let recExt = fmtInfo.isAvi ? "avi" : (isMp4Recording ? "mp4" : "webm");
-    let finalBlob = isMp4Recording ? rawBlob : await fixWebmBlobDuration(rawBlob, actualDurationSec);
-    if (!fmtInfo.isAvi && recExt !== "mp4") {
+    let recExt = fmtInfo.isAvi ? "avi" : "webm";
+    let finalBlob = isMp4Recording ? rawBlob : await fixWebmBlobDuration(rawBlob, playedSec);
+    if (!fmtInfo.isAvi) {
       try {
-        setExportLog("Convertendo para MP4 H.264 + AAC...", 92);
+        setExportLog("Convertendo para MP4 com a duração certa...", 92);
         const fd = new FormData();
-        fd.append("file", finalBlob, "corte.webm");
+        fd.append("file", finalBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
         const resp = await fetch(getDownloadApiBase() + "/api/remux-mp4", { method: "POST", body: fd });
         if (resp.ok) {
-          finalBlob = await resp.blob();
-          recExt = "mp4";
+          const mp4Blob = await resp.blob();
+          if (mp4Blob && mp4Blob.size > 1000) {
+            finalBlob = mp4Blob;
+            recExt = "mp4";
+          }
         }
       } catch (e) {}
+      if (recExt !== "mp4") recExt = isMp4Recording ? "mp4" : "webm";
     }
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;
 
     if (fmtInfo.isAvi) {
-      if (!aviFrames.length) {
-        const fallbackUrl = offCanvas.toDataURL("image/jpeg", 0.85);
-        const b64 = fallbackUrl.split(",")[1] || "";
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        aviFrames.push(bytes);
-      }
-      finalBlob = buildAviFromJpegFrames(aviFrames, spec.w, spec.h, spec.fps);
+      if (!aviFrames.length) pushAviFrame();
+      const aviFps = Math.max(1, Math.min(15, Math.round(aviFrames.length / Math.max(0.5, playedSec)) || 8));
+      finalBlob = buildAviFromJpegFrames(aviFrames, spec.w, spec.h, aviFps);
+      recExt = "avi";
     }
 
     offCanvas.width = 1;
     offCanvas.height = 1;
 
     const url = URL.createObjectURL(finalBlob);
-    setExportLog(`Corte ${recExt.toUpperCase()} (${spec.fps} fps · ${fmt(actualDurationSec)}) pronto!`, 100);
+    const short = playedSec < actualDurationSec * 0.75;
+    setExportLog(
+      short
+        ? `Arquivo salvo com ${fmt(playedSec)} de vídeo real. O celular não segurou os ${fmt(actualDurationSec)} desse trecho.`
+        : `Corte ${recExt.toUpperCase()} pronto · ${fmt(playedSec)}.`,
+      100
+    );
     if ($("expResult")) {
       const thumbImg = thumbDataUrl
         ? `<img src="${thumbDataUrl}" alt="Miniatura do corte" style="width:54px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--border2);margin-right:10px;vertical-align:middle">`
@@ -2593,12 +2707,12 @@ async function exportVerticalCut(opts = {}) {
       $("expResult").innerHTML = `
         <div style="display:flex;align-items:center;margin-top:10px">
           ${thumbImg}
-          <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar ${recExt.toUpperCase()} ${spec.fps}fps (${fmt(actualDurationSec)})</a>
+          <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar ${recExt.toUpperCase()} (${fmt(playedSec)})</a>
         </div>`;
     }
 
     if (opts.autoDownload === false) {
-      return { blob: finalBlob, url, fileName: outName, durationSec: actualDurationSec };
+      return { blob: finalBlob, url, fileName: outName, durationSec: playedSec };
     }
     triggerBlobDownload(url, outName);
     setTimeout(() => URL.revokeObjectURL(url), 120000);

@@ -497,8 +497,10 @@ app.post("/api/remux-mp4", upload.single("file"), (req, res) => {
     "-fflags", "+genpts",
     "-i", inPath,
     "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    "-r", "30", "-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M",
-    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+    "-preset", "veryfast", "-crf", "21",
+    "-maxrate", "4M", "-bufsize", "8M",
+    "-r", "30",
+    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
     "-movflags", "+faststart",
     outPath
   ];

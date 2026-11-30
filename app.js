@@ -1005,12 +1005,83 @@ function setLayoutMode(mode) {
   positionBoxes();
 }
 
+function videoFitRect(videoEl) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+  const overlay = $("cropOverlay");
+  const ew = (overlay && overlay.clientWidth) || videoEl.clientWidth || 1;
+  const eh = (overlay && overlay.clientHeight) || videoEl.clientHeight || 1;
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const elementAspect = ew / Math.max(1, eh);
+  const videoAspect = vw / Math.max(1, vh);
+  let cw;
+  let ch;
+  let ox;
+  let oy;
+  if (elementAspect > videoAspect + 0.008) {
+    ch = eh;
+    cw = eh * videoAspect;
+    ox = (ew - cw) / 2;
+    oy = 0;
+  } else if (videoAspect > elementAspect + 0.008) {
+    cw = ew;
+    ch = ew / videoAspect;
+    ox = 0;
+    oy = (eh - ch) / 2;
+  } else {
+    cw = ew;
+    ch = eh;
+    ox = 0;
+    oy = 0;
+  }
+  return { ox, oy, cw, ch, ew, eh, vw, vh };
+}
+
+function clampCropToPicture(crop) {
+  const r = videoFitRect($("videoEl"));
+  if (!r || !crop) return;
+  const minX = r.ox / r.ew;
+  const minY = r.oy / r.eh;
+  const maxX = (r.ox + r.cw) / r.ew;
+  const maxY = (r.oy + r.ch) / r.eh;
+  crop.w = clamp(crop.w, 0.05, Math.max(0.05, maxX - minX));
+  crop.h = clamp(crop.h, 0.05, Math.max(0.05, maxY - minY));
+  crop.x = clamp(crop.x, minX, Math.max(minX, maxX - crop.w));
+  crop.y = clamp(crop.y, minY, Math.max(minY, maxY - crop.h));
+}
+
+function cropToSourcePixels(videoEl, crop) {
+  const vw = videoEl.videoWidth || 1280;
+  const vh = videoEl.videoHeight || 720;
+  const r = videoFitRect(videoEl);
+  if (!r) {
+    return {
+      sx: clamp(crop.x, 0, 1) * vw,
+      sy: clamp(crop.y, 0, 1) * vh,
+      sw: Math.max(2, crop.w * vw),
+      sh: Math.max(2, crop.h * vh)
+    };
+  }
+  const x0 = clamp(((crop.x * r.ew) - r.ox) / r.cw, 0, 1);
+  const y0 = clamp(((crop.y * r.eh) - r.oy) / r.ch, 0, 1);
+  const x1 = clamp((((crop.x + crop.w) * r.ew) - r.ox) / r.cw, 0, 1);
+  const y1 = clamp((((crop.y + crop.h) * r.eh) - r.oy) / r.ch, 0, 1);
+  return {
+    sx: x0 * r.vw,
+    sy: y0 * r.vh,
+    sw: Math.max(2, (x1 - x0) * r.vw),
+    sh: Math.max(2, (y1 - y0) * r.vh)
+  };
+}
+
 function positionBoxes() {
   const overlay = $("cropOverlay");
   const boxCam = $("boxCam");
   const boxGame = $("boxGame");
   const splitBar = $("splitBar");
   if (!overlay || !boxCam || !boxGame) return;
+  clampCropToPicture(state.cropCam);
+  clampCropToPicture(state.cropGame);
 
   const w = overlay.clientWidth || 1;
   const h = overlay.clientHeight || 1;
@@ -1062,6 +1133,7 @@ function attachBoxInteraction(boxEl, cropObj) {
       cropObj.w = clamp(orig.w + dx, 0.08, 1 - orig.x);
       cropObj.h = clamp(orig.h + dy, 0.08, 1 - orig.y);
     }
+    clampCropToPicture(cropObj);
     positionBoxes();
   });
 
@@ -1364,6 +1436,170 @@ function applyPublishPreset(net) {
   if ($("hookViralSuggestion")) $("hookViralSuggestion").textContent = "Preset " + net + ": " + p.tags;
 }
 
+function clipDownloadBase(clip) {
+  const raw = String((clip && (clip.viral_title || clip.transcript)) || "corte");
+  const slug = raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, "-")
+    .slice(0, 70);
+  const idx = String((clip && clip.idx) || 1).padStart(2, "0");
+  return `${idx}-${slug || "corte"}`;
+}
+
+function titleFromTranscript(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean.length < 4) return "";
+  let line = clean.split(/[.!?]/)[0].trim();
+  if (line.length < 4) line = clean;
+  if (line.length > 58) line = line.slice(0, 56).trim();
+  return line.toUpperCase();
+}
+
+function hashtagsFromTranscript(text) {
+  const stop = new Set(["que", "nao", "pra", "para", "com", "uma", "uns", "das", "dos", "ele", "ela", "isso", "esse", "essa", "aqui", "ali", "meu", "minha", "voce", "vai", "foi", "tem", "mas", "por", "como", "mais", "muito", "bem", "entao", "porque", "jogo", "mano", "cara", "tipo", "sobre", "quando", "onde", "essa", "esse", "dela", "dele", "nos", "nas", "num", "numa", "este", "esta", "sao", "ser", "ter", "seu", "sua"]);
+  const words = String(text || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .match(/[a-z0-9]{4,}/g) || [];
+  const freq = {};
+  words.forEach((w) => {
+    if (!stop.has(w)) freq[w] = (freq[w] || 0) + 1;
+  });
+  const picked = Object.entries(freq)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map(([w]) => "#" + w);
+  const tags = [];
+  [...picked, "#fyp", "#gaming", "#live", "#shorts"].forEach((tag) => {
+    if (!tags.includes(tag)) tags.push(tag);
+  });
+  return tags.slice(0, 8);
+}
+
+function resampleTo16k(samples, fromRate) {
+  if (!samples || !samples.length) return new Float32Array(0);
+  if (fromRate === 16000) return samples;
+  const ratio = fromRate / 16000;
+  const outLen = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const x = i * ratio;
+    const i0 = Math.floor(x);
+    const i1 = Math.min(samples.length - 1, i0 + 1);
+    const f = x - i0;
+    out[i] = samples[i0] * (1 - f) + samples[i1] * f;
+  }
+  return out;
+}
+
+async function getWhisperTranscriber() {
+  if (window.__cfWhisper) return window.__cfWhisper;
+  if (window.__cfWhisperLoading) return window.__cfWhisperLoading;
+  window.__cfWhisperLoading = (async () => {
+    const mod = await import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2");
+    if (mod.env) {
+      mod.env.allowLocalModels = false;
+      mod.env.useBrowserCache = true;
+    }
+    const pipe = await mod.pipeline("automatic-speech-recognition", "Xenova/whisper-base", { quantized: true });
+    window.__cfWhisper = pipe;
+    return pipe;
+  })();
+  try {
+    return await window.__cfWhisperLoading;
+  } finally {
+    window.__cfWhisperLoading = null;
+  }
+}
+
+async function captureClipPcm16k(videoEl, startSec, seconds) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!window.__cfAudioCtx) window.__cfAudioCtx = new AudioCtx();
+  const ctx = window.__cfAudioCtx;
+  if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+  if (!window.__cfMediaSource) {
+    window.__cfMediaSource = ctx.createMediaElementSource(videoEl);
+    window.__cfMediaSource.connect(ctx.destination);
+  }
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  proc.onaudioprocess = (ev) => {
+    const data = ev.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(data));
+  };
+  window.__cfMediaSource.connect(proc);
+  proc.connect(ctx.destination);
+
+  const prevVol = videoEl.volume;
+  const prevMuted = videoEl.muted;
+  videoEl.muted = false;
+  videoEl.volume = 1;
+  const landed = await seekVideoExactly(videoEl, startSec, resolveVideoDuration(videoEl) || startSec + seconds);
+  try { await videoEl.play(); } catch (e) {}
+  await new Promise((r) => setTimeout(r, Math.max(2, seconds) * 1000));
+  try { videoEl.pause(); } catch (e) {}
+  videoEl.volume = prevVol;
+  videoEl.muted = prevMuted;
+
+  try { window.__cfMediaSource.disconnect(proc); } catch (e) {}
+  try { proc.disconnect(); } catch (e) {}
+  proc.onaudioprocess = null;
+
+  let total = 0;
+  chunks.forEach((c) => { total += c.length; });
+  if (total < ctx.sampleRate) return null;
+  const joined = new Float32Array(total);
+  let pos = 0;
+  chunks.forEach((c) => {
+    joined.set(c, pos);
+    pos += c.length;
+  });
+  const pcm = resampleTo16k(joined, ctx.sampleRate || 48000);
+  return { pcm, landed };
+}
+
+async function transcribeClipsForTitles(videoEl, clips, onProgress) {
+  if (!clips || !clips.length || !videoEl) return;
+  const batch = clips.slice(0, 12);
+  let transcriber = null;
+  try {
+    if (typeof onProgress === "function") onProgress(0, batch.length, "carregando voz");
+    transcriber = await getWhisperTranscriber();
+  } catch (e) {
+    console.warn("Whisper:", e);
+    return;
+  }
+  for (let i = 0; i < batch.length; i++) {
+    const clip = batch[i];
+    if (typeof onProgress === "function") onProgress(i + 1, batch.length, "ouvindo");
+    try {
+      const span = Math.max(4, (clip.end || 0) - (clip.start || 0));
+      const from = (clip.start || 0) + Math.min(2, span * 0.15);
+      const heard = await captureClipPcm16k(videoEl, from, Math.min(8, span));
+      if (!heard || !heard.pcm || heard.pcm.length < 16000) continue;
+      const result = await transcriber(heard.pcm, { language: "portuguese", task: "transcribe" });
+      const text = String((result && result.text) || "").replace(/\s+/g, " ").trim();
+      if (text.length < 4) continue;
+      const title = titleFromTranscript(text);
+      if (!title) continue;
+      clip.transcript = text;
+      clip.viral_title = title;
+      clip.hashtags = hashtagsFromTranscript(text);
+      if (!clip.signals) clip.signals = {};
+      clip.signals.said = text.slice(0, 80);
+      clip.signals.why = text;
+    } catch (err) {
+      console.warn("transcribe clip", err);
+    }
+    renderClipList();
+  }
+}
+
 async function analyzeMoments() {
   const videoEl = $("videoEl");
   if ((!state.file && !state.videoUrl) || !videoEl.src) {
@@ -1589,6 +1825,14 @@ async function analyzeMoments() {
   state.clips = topClips;
   renderClipList();
   if (topClips.length > 0) selectClip(topClips[0]);
+  btn.textContent = "🎙 Transcrevendo o que foi falado...";
+  await transcribeClipsForTitles(videoEl, topClips, (i, n, phase) => {
+    btn.textContent = phase === "carregando voz"
+      ? "🎙 Baixando reconhecimento de voz (só na 1ª vez)..."
+      : `🎙 Transcrevendo ${i}/${n}...`;
+  });
+  state.clips = topClips;
+  renderClipList();
   } catch (err) {
     console.error("analyzeMoments:", err);
     if ($("clipList")) {
@@ -1695,7 +1939,7 @@ async function exportAndDownloadClip(clip) {
     startOverride: clip.start,
     endOverride: clip.end,
     autoDownload: false,
-    fileName: `clipfactory_corte_${clip.idx}_${Math.round(clip.start)}s`
+    fileName: clipDownloadBase(clip)
   });
   if (!result || !result.url) return;
 
@@ -1819,7 +2063,7 @@ function renderClipList() {
           startOverride: c.start,
           endOverride: c.end,
           autoDownload: false,
-          fileName: String(c.idx).padStart(2, "0")
+          fileName: clipDownloadBase(c)
         });
         if (!result || !result.blob) continue;
         if (dirHandle) {
@@ -1983,34 +2227,31 @@ function initCaptions() {
 }
 
 function drawAspectFillCrop(ctx, videoEl, crop, dx, dy, dw, dh) {
-  const vw = videoEl.videoWidth || 1280;
-  const vh = videoEl.videoHeight || 720;
-
-  const rawSw = Math.max(8, crop.w * vw);
-  const rawSh = Math.max(8, crop.h * vh);
-  const centerX = clamp(crop.x * vw + rawSw / 2, 0, vw);
-  const centerY = clamp(crop.y * vh + rawSh / 2, 0, vh);
-
-  const dstAspect = Math.max(0.1, dw / Math.max(1, dh));
-  let srcW = rawSw;
-  let srcH = rawSh;
-
-  if (srcW / srcH > dstAspect) {
-    srcW = Math.min(vw, srcH * dstAspect);
+  const { sx, sy, sw, sh } = cropToSourcePixels(videoEl, crop);
+  const srcAspect = sw / Math.max(1, sh);
+  const dstAspect = Math.max(0.05, dw / Math.max(1, dh));
+  let rw;
+  let rh;
+  let rx;
+  let ry;
+  if (srcAspect > dstAspect) {
+    rw = dw;
+    rh = dw / srcAspect;
+    rx = dx;
+    ry = dy + (dh - rh) / 2;
   } else {
-    srcH = Math.min(vh, srcW / dstAspect);
+    rh = dh;
+    rw = dh * srcAspect;
+    rx = dx + (dw - rw) / 2;
+    ry = dy;
   }
-
-  const sx = clamp(centerX - srcW / 2, 0, Math.max(0, vw - srcW));
-  const sy = clamp(centerY - srcH / 2, 0, Math.max(0, vh - srcH));
-  const sw = Math.min(vw - sx, srcW);
-  const sh = Math.min(vh - sy, srcH);
-
   ctx.save();
   ctx.beginPath();
   ctx.rect(dx, dy, dw, dh);
   ctx.clip();
-  ctx.drawImage(videoEl, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(videoEl, sx, sy, sw, sh, rx, ry, rw, rh);
   ctx.restore();
 }
 
@@ -2336,11 +2577,11 @@ function startPreviewLoop() {
 }
 
 const TIER_MAP = {
-  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 8000000 },
-  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 12000000 },
-  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
-  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 6500000 },
-  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 16000000 }
+  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 5000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 7000000 },
+  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 2800000 },
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 4000000 },
+  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 9000000 }
 };
 
 function hasWeeklyPlan() {

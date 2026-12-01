@@ -2340,7 +2340,7 @@ async function exportVerticalCut(opts = {}) {
     const allow1080 = hasWeeklyPlan() && spec.w >= 1080;
     spec.w = allow1080 ? 1080 : 720;
     spec.h = allow1080 ? 1920 : 1280;
-    spec.bps = allow1080 ? 6000000 : 4000000;
+    spec.bps = allow1080 ? 3200000 : 2200000;
   } else if (spec.w > 1080 && !hasWeeklyPlan()) {
     spec.w = 1080;
     spec.h = 1920;
@@ -2430,20 +2430,28 @@ async function exportVerticalCut(opts = {}) {
 
     combinedStream = new MediaStream(tracks);
 
-    const candidateMimeTypes = [
-      "video/webm;codecs=vp8,opus",
-      "video/webm;codecs=vp9,opus",
-      "video/webm;codecs=vp8",
-      "video/webm",
-      "video/mp4"
-    ];
+    const mobile = isMobileDevice();
+    const candidateMimeTypes = mobile
+      ? [
+          "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+          "video/mp4;codecs=avc1.4D401E,mp4a.40.2",
+          "video/webm;codecs=vp8,opus",
+          "video/webm"
+        ]
+      : [
+          "video/webm;codecs=vp8,opus",
+          "video/webm;codecs=vp9,opus",
+          "video/webm;codecs=vp8",
+          "video/webm",
+          "video/mp4"
+        ];
     const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
     const isMp4Recording = mimeType.indexOf("mp4") !== -1;
 
     recorder = new MediaRecorder(combinedStream, {
       mimeType,
-      videoBitsPerSecond: Math.min(spec.bps, 3500000),
-      audioBitsPerSecond: 192000
+      videoBitsPerSecond: mobile ? Math.min(spec.bps, 2200000) : Math.min(spec.bps, 3500000),
+      audioBitsPerSecond: mobile ? 96000 : 128000
     });
 
     const chunks = [];
@@ -2603,6 +2611,7 @@ async function exportVerticalCut(opts = {}) {
             fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
             fd.append("fps", "30");
             fd.append("width", String(spec.w));
+            fd.append("mobile", isMobileDevice() ? "1" : "0");
             const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
             if (resp.ok) {
               const mp4Blob = await resp.blob();

@@ -503,32 +503,34 @@ app.post("/api/remux-mp4", upload.single("file"), async (req, res) => {
 
   const width = Math.max(720, Math.min(1920, parseInt(req.body.width, 10) || 720));
   const fps = 30;
-  const maxrate = width >= 1080 ? "8M" : "5M";
-  const bufsize = width >= 1080 ? "16M" : "10M";
+  const hd = width >= 1080;
+  const maxrate = hd ? "5M" : "3M";
+  const bufsize = hd ? "6M" : "4M";
   const videoArgs = [
     "-c:v", "libx264",
-    "-profile:v", "high",
-    "-level:v", "4.0",
+    "-profile:v", "main",
+    "-level:v", hd ? "4.0" : "3.1",
     "-pix_fmt", "yuv420p",
     "-preset", "veryfast",
-    "-crf", "20",
+    "-crf", hd ? "22" : "23",
     "-maxrate", maxrate,
     "-bufsize", bufsize,
-    "-g", "60",
+    "-g", "30",
     "-keyint_min", "30",
     "-sc_threshold", "0",
-    "-bf", "2",
+    "-bf", "0",
+    "-x264-params", "ref=1:bframes=0:b-adapt=0:weightp=0:mixed-refs=0:me=hex:subme=4:trellis=0:aq-mode=1",
     "-r", String(fps),
     "-vsync", "cfr",
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
-    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1",
+    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=bilinear,setsar=1",
     "-c:a", "aac",
     "-profile:a", "aac_low",
-    "-ar", "48000",
+    "-ar", "44100",
     "-ac", "2",
-    "-b:a", "128k",
+    "-b:a", "96k",
     "-af", "aresample=async=1:first_pts=0",
     "-movflags", "+faststart",
     "-avoid_negative_ts", "make_zero",

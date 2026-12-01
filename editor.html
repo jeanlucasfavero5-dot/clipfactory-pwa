@@ -566,7 +566,7 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
             <button type="button" class="ghost small pubPreset" data-net="shorts">Shorts</button>
             <button type="button" class="ghost small pubPreset" data-net="kwai">Kwai</button>
           </div>
-          <label>Resolução · MP4 H.264 + AAC · 30 fps (TikTok, Reels, Shorts, Kwai)</label>
+          <label>Resolução · H.264 Main · 30 fps · leve no celular</label>
           <select id="expTier">
             <option value="720p30" selected>720 × 1280 · 30 fps · leve</option>
             <option value="1080p30">1080 × 1920 · 30 fps · plano 7 dias</option>
@@ -582,14 +582,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.042</div>
+<div id="appVersion">v0.043</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.042";
+  window.CLIPFACTORY_VERSION = "0.043";
 })();
 </script>
 <script>
@@ -626,7 +626,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.042";
+  const ver = window.CLIPFACTORY_VERSION || "0.043";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -637,7 +637,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.042
+   ENVIO LOCAL — v0.043
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)

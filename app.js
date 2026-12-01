@@ -207,25 +207,26 @@ function fixWebmBlobDurationFallback(blob, durationSec) {
     }
 
     if (!patched) {
-      const out = [];
-      let injected = false;
-      for (let i = 0; i < bytes.length; i++) {
-        out.push(bytes[i]);
-        if (!injected && i >= 3 && bytes[i - 3] === 0x2A && bytes[i - 2] === 0xD7 && bytes[i - 1] === 0xB1) {
-          const szByte = bytes[i];
-          const len = (szByte >= 0x81 && szByte <= 0x88) ? (szByte & 0x0F) : 0;
-          for (let k = 1; k <= len && i + k < bytes.length; k++) {
-            out.push(bytes[i + k]);
-          }
-          i += len;
-          const durBuf = new ArrayBuffer(8);
-          new DataView(durBuf).setFloat64(0, durationUnits, false);
-          out.push(0x44, 0x89, 0x88, ...new Uint8Array(durBuf));
-          injected = true;
-        }
+      // injeta o elemento Duration após o TimestampScale (0x2AD7B1) copiando em blocos,
+      // sem array gigante byte a byte (que estourava a memória no celular)
+      let scaleIdx = -1;
+      const scanTo = Math.min(bytes.length, 4096);
+      for (let i = 3; i < scanTo; i++) {
+        if (bytes[i - 3] === 0x2A && bytes[i - 2] === 0xD7 && bytes[i - 1] === 0xB1) { scaleIdx = i; break; }
       }
-      if (injected) {
-        return new Blob([new Uint8Array(out)], { type: blob.type || "video/webm" });
+      if (scaleIdx >= 0) {
+        const szByte = bytes[scaleIdx];
+        const len = (szByte >= 0x81 && szByte <= 0x88) ? (szByte & 0x0F) : 0;
+        const after = scaleIdx + 1 + len;
+        if (after < bytes.length) {
+          const durBytes = new Uint8Array(11);
+          durBytes[0] = 0x44; durBytes[1] = 0x89; durBytes[2] = 0x88;
+          new DataView(durBytes.buffer).setFloat64(3, durationUnits, false);
+          return new Blob(
+            [bytes.slice(0, after), durBytes, bytes.slice(after)],
+            { type: blob.type || "video/webm" }
+          );
+        }
       }
     }
 
@@ -1286,7 +1287,6 @@ function clipDownloadBase(clip) {
   const score = Math.round((clip && clip.score) || 0);
   return `clip_${idx}_score${score}`;
 }
-
 async function captureThumbnailAt(t) {
   const videoEl = $("videoEl");
   if (!videoEl || !videoEl.src) return null;
@@ -2561,14 +2561,16 @@ async function exportVerticalCut(opts = {}) {
     try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
 
     let recExt = "webm";
-    let finalBlob = isMp4Recording ? rawBlob : await fixWebmBlobDuration(rawBlob, playedSec);
+    // NÃO processar WebM grande na memória do navegador: era isso que derrubava a aba
+    // (tela branca) no fim da exportação. Envia o blob cru direto ao servidor.
+    let finalBlob = rawBlob;
     {
       try {
         setExportLog("Convertendo para MP4 com a duração certa...", 92);
         for (const base of getDownloadApiBases()) {
           try {
             const fd = new FormData();
-            fd.append("file", finalBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
+            fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
             fd.append("fps", String(spec.fps));
             fd.append("bps", String(spec.bps));
             const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
@@ -2583,7 +2585,12 @@ async function exportVerticalCut(opts = {}) {
           } catch (e) {}
         }
       } catch (e) {}
-      if (recExt !== "mp4") recExt = isMp4Recording ? "mp4" : "webm";
+      if (recExt !== "mp4") {
+        if (!isMp4Recording && rawBlob.size <= 20 * 1024 * 1024) {
+          try { finalBlob = await fixWebmBlobDuration(rawBlob, playedSec); } catch (e) { finalBlob = rawBlob; }
+        }
+        recExt = isMp4Recording ? "mp4" : "webm";
+      }
     }
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;

@@ -383,7 +383,7 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
           <div class="row" style="margin-top:8px"><button class="ghost small" id="downloadAllLocalBtn" style="display:none">⬇ Baixar todos os clipes</button></div>
           <div class="formula">
             <b>Como a nota é calculada</b> (0–100, janela deslizante de cortes):<br>
-            <code>Nota = 50×PicoDeÁudio + 30×Movimento/CortesDeCena + 20×Intensidade</code>
+            <code>Nota = 60×Movimento/CortesDeCena + 25×AçãoSustentada + 15×Falas/Marcadores</code>
           </div>
         </div>
       </div>
@@ -492,7 +492,6 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
               <p class="signal">Gera legendas automaticamente divididas por trechos ativos de fala/áudio do vídeo.</p>
               <div class="row" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="small" id="autoGenCaptionsBtn" style="flex:1">⚡ Gerar legendas automáticas</button>
-                <button type="button" class="ghost small" id="autoVoiceCaptionsBtn" style="flex:1">🎙 Capturar fala (microfone)</button>
               </div>
               <div id="autoCaptionStatus" class="signal" style="margin-top:6px">Pronto para gerar legendas automáticas.</div>
             </div>

@@ -487,47 +487,79 @@ app.post("/api/publish-clip", upload.single("video"), async (req, res) => {
 
 app.get("/health", (_, res) => res.status(200).json({ ok: true }));
 
-app.post("/api/remux-mp4", upload.single("file"), (req, res) => {
+function runFfmpeg(args) {
+  return new Promise((resolve) => {
+    const ff = spawn("ffmpeg", args, { stdio: "ignore" });
+    ff.on("error", () => resolve(false));
+    ff.on("close", (code) => resolve(code === 0));
+  });
+}
+
+app.post("/api/remux-mp4", upload.single("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ ok: false, error: "Arquivo ausente" });
   const inPath = path.join(os.tmpdir(), `cf-in-${Date.now()}.bin`);
   const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
   fs.writeFileSync(inPath, req.file.buffer);
 
-  // FPS e bitrate vêm do editor (sempre 60 fps); bitrate social-safe por resolução
-  const fps = Math.max(1, Math.min(60, parseInt(req.body.fps, 10) || 60));
-  const bps = Math.max(2000000, Math.min(25000000, parseInt(req.body.bps, 10) || 14000000));
-  const mbps = Math.round(bps / 100000) / 10; // ex.: 14 → "14M"
-  const args = [
-    "-y",
-    "-fflags", "+genpts",
-    "-i", inPath,
-    "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p",
-    "-preset", "veryfast", "-b:v", `${mbps}M`,
-    "-maxrate", `${mbps}M`, "-bufsize", `${(mbps * 2).toFixed(1)}M`,
-    "-g", String(fps * 2), "-keyint_min", String(fps),
-    "-r", String(fps), "-fps_mode", "cfr",
-    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+  const width = Math.max(720, Math.min(1920, parseInt(req.body.width, 10) || 720));
+  const fps = 30;
+  const maxrate = width >= 1080 ? "8M" : "5M";
+  const bufsize = width >= 1080 ? "16M" : "10M";
+  const videoArgs = [
+    "-c:v", "libx264",
+    "-profile:v", "high",
+    "-level:v", "4.0",
+    "-pix_fmt", "yuv420p",
+    "-preset", "veryfast",
+    "-crf", "20",
+    "-maxrate", maxrate,
+    "-bufsize", bufsize,
+    "-g", "60",
+    "-keyint_min", "30",
+    "-sc_threshold", "0",
+    "-bf", "2",
+    "-r", String(fps),
+    "-vsync", "cfr",
+    "-colorspace", "bt709",
+    "-color_primaries", "bt709",
+    "-color_trc", "bt709",
+    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1",
+    "-c:a", "aac",
+    "-profile:a", "aac_low",
+    "-ar", "48000",
+    "-ac", "2",
+    "-b:a", "128k",
+    "-af", "aresample=async=1:first_pts=0",
     "-movflags", "+faststart",
-    outPath
+    "-avoid_negative_ts", "make_zero",
+    "-video_track_timescale", "30000"
   ];
-  const ff = spawn("ffmpeg", args, { stdio: "ignore" });
-  ff.on("error", () => {
-    try { fs.unlinkSync(inPath); } catch (_) {}
-    if (!res.headersSent) res.status(501).json({ ok: false, error: "ffmpeg indisponível" });
-  });
-  ff.on("close", (code) => {
-    try { fs.unlinkSync(inPath); } catch (_) {}
-    if (code !== 0 || !fs.existsSync(outPath)) {
-      try { fs.unlinkSync(outPath); } catch (_) {}
-      if (!res.headersSent) res.status(500).json({ ok: false, error: "Falha ao gerar MP4" });
-      return;
-    }
-    res.setHeader("Content-Type", "video/mp4");
-    res.setHeader("Content-Disposition", "attachment; filename=\"clipfactory.mp4\"");
-    const stream = fs.createReadStream(outPath);
-    stream.on("close", () => { try { fs.unlinkSync(outPath); } catch (_) {} });
-    stream.pipe(res);
-  });
+  const baseIn = ["-y", "-fflags", "+genpts+discardcorrupt", "-i", inPath];
+
+  let ok = await runFfmpeg([...baseIn, "-map", "0:v:0", "-map", "0:a:0?", ...videoArgs, outPath]);
+  if (!ok || !fs.existsSync(outPath)) {
+    try { fs.unlinkSync(outPath); } catch (_) {}
+    ok = await runFfmpeg([
+      ...baseIn,
+      "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+      "-map", "0:v:0", "-map", "1:a:0",
+      "-shortest",
+      ...videoArgs,
+      outPath
+    ]);
+  }
+
+  try { fs.unlinkSync(inPath); } catch (_) {}
+  if (!ok || !fs.existsSync(outPath)) {
+    try { fs.unlinkSync(outPath); } catch (_) {}
+    if (!res.headersSent) res.status(500).json({ ok: false, error: "Falha ao gerar MP4" });
+    return;
+  }
+  res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("Content-Disposition", "attachment; filename=\"clipfactory.mp4\"");
+  const stream = fs.createReadStream(outPath);
+  stream.on("close", () => { try { fs.unlinkSync(outPath); } catch (_) {} });
+  stream.pipe(res);
 });
 
 const PORT = process.env.PORT || 3000;

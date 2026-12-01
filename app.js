@@ -1287,6 +1287,35 @@ function clipDownloadBase(clip) {
   return `clip_${idx}_score${score}`;
 }
 
+async function captureThumbnailAt(t) {
+  const videoEl = $("videoEl");
+  if (!videoEl || !videoEl.src) return null;
+  try {
+    const wasPaused = videoEl.paused;
+    const saved = videoEl.currentTime || 0;
+    videoEl.pause();
+    videoEl.currentTime = Math.max(0, t);
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; videoEl.removeEventListener("seeked", finish); resolve(); } };
+      videoEl.addEventListener("seeked", finish);
+      setTimeout(finish, 1200);
+    });
+    if (videoEl.readyState < 2) return null;
+    const c = document.createElement("canvas");
+    c.width = 180;
+    c.height = 320;
+    const ctx = c.getContext("2d");
+    drawAspectFillCrop(ctx, videoEl, state.layout === "cam_only" ? state.cropCam : state.cropGame, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.6);
+    try { videoEl.currentTime = saved; } catch (e) {}
+    if (!wasPaused) videoEl.play().catch(() => {});
+    return url;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function analyzeMoments() {
   const videoEl = $("videoEl");
   if ((!state.file && !state.videoUrl) || !videoEl.src) {
@@ -2304,10 +2333,9 @@ async function exportVerticalCut(opts = {}) {
   }
   const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
 
-  if (isMobileDevice()) {
-    spec.w = Math.min(spec.w, 720);
-    spec.h = Math.min(spec.h, 1280);
-    spec.bps = Math.min(spec.bps, 8000000);
+  if (isMobileDevice() && spec.w > 1080) {
+    // apenas avisa: 2K no celular é pesado, mas respeita a escolha do usuário
+    setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
   }
 
   const maxDur = resolveVideoDuration(videoEl);

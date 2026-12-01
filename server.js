@@ -492,15 +492,21 @@ app.post("/api/remux-mp4", upload.single("file"), (req, res) => {
   const inPath = path.join(os.tmpdir(), `cf-in-${Date.now()}.bin`);
   const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
   fs.writeFileSync(inPath, req.file.buffer);
+
+  // FPS e bitrate vêm do editor (sempre 60 fps); bitrate social-safe por resolução
+  const fps = Math.max(1, Math.min(60, parseInt(req.body.fps, 10) || 60));
+  const bps = Math.max(2000000, Math.min(25000000, parseInt(req.body.bps, 10) || 14000000));
+  const mbps = Math.round(bps / 100000) / 10; // ex.: 14 → "14M"
   const args = [
     "-y",
     "-fflags", "+genpts",
     "-i", inPath,
-    "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    "-preset", "veryfast", "-crf", "21",
-    "-maxrate", "4M", "-bufsize", "8M",
-    "-r", "30",
-    "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
+    "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p",
+    "-preset", "veryfast", "-b:v", `${mbps}M`,
+    "-maxrate", `${mbps}M`, "-bufsize", `${(mbps * 2).toFixed(1)}M`,
+    "-g", String(fps * 2), "-keyint_min", String(fps),
+    "-r", String(fps), "-fps_mode", "cfr",
+    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
     "-movflags", "+faststart",
     outPath
   ];

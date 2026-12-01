@@ -1725,7 +1725,7 @@ function renderClipList() {
         } else {
           triggerBlobDownload(result.url, result.fileName);
         }
-        if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 120000);
+        if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 15000);
       }
     };
   }
@@ -2333,9 +2333,13 @@ async function exportVerticalCut(opts = {}) {
   }
   const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
 
-  if (isMobileDevice() && spec.w > 1080) {
-    // apenas avisa: 2K no celular é pesado, mas respeita a escolha do usuário
-    setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
+  if (isMobileDevice()) {
+    // pico de RAM no celular: chunks + blob + upload + mp4 coexistem.
+    // Limitar o bitrate mantém a qualidade social-safe e evita o OOM que fecha a aba/app.
+    spec.bps = Math.min(spec.bps, spec.w > 1080 ? 12000000 : 10000000);
+    if (spec.w > 1080) {
+      setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
+    }
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2548,11 +2552,17 @@ async function exportVerticalCut(opts = {}) {
       try { recorder.requestData(); } catch (e) {}
       recorder.stop();
     }
-    const rawBlob = await donePromise;
+    let rawBlob = await donePromise;
     chunks.length = 0;
 
     let thumbDataUrl = null;
-    try { thumbDataUrl = offCanvas.toDataURL("image/jpeg", 0.72); } catch (e) {}
+    try {
+      const th = document.createElement("canvas");
+      th.width = 90;
+      th.height = 160;
+      th.getContext("2d").drawImage(offCanvas, 0, 0, 90, 160);
+      thumbDataUrl = th.toDataURL("image/jpeg", 0.7);
+    } catch (e) {}
 
     try { audioSource?.disconnect(audioDest); } catch (e) {}
     try { audioDest?.disconnect(); } catch (e) {}
@@ -2586,12 +2596,14 @@ async function exportVerticalCut(opts = {}) {
         }
       } catch (e) {}
       if (recExt !== "mp4") {
-        if (!isMp4Recording && rawBlob.size <= 20 * 1024 * 1024) {
+        if (!isMp4Recording && rawBlob && rawBlob.size <= 20 * 1024 * 1024) {
           try { finalBlob = await fixWebmBlobDuration(rawBlob, playedSec); } catch (e) { finalBlob = rawBlob; }
         }
         recExt = isMp4Recording ? "mp4" : "webm";
       }
     }
+    rawBlob = null; // libera a cópia cru p/ GC antes de montar o link de download
+
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;
 

@@ -267,164 +267,6 @@ function fixWebmBlobDuration(blob, durationSec) {
   }).catch(() => blob);
 }
 
-/* ============================================================
-   RIFF / AVI MJPEG container builder from captured JPEG frames
-   ============================================================ */
-function buildAviFromJpegFrames(frames, width, height, fps) {
-  const safeFps = Math.max(1, Math.min(60, Number(fps) || 30));
-  const useSecPerFrame = Math.round(1000000 / safeFps);
-
-  const writeStr = (arr, offset, str) => {
-    for (let i = 0; i < str.length; i++) arr[offset + i] = str.charCodeAt(i);
-  };
-  const writeU32 = (view, offset, val) => {
-    view.setUint32(offset, val >>> 0, true);
-  };
-
-  const moviParts = [];
-  const indexEntries = [];
-  let moviDataSize = 0;
-
-  for (let i = 0; i < frames.length; i++) {
-    const jpg = frames[i];
-    const pad = jpg.length % 2 === 1 ? 1 : 0;
-    const chunkSize = 8 + jpg.length + pad;
-    const chunk = new Uint8Array(chunkSize);
-    writeStr(chunk, 0, "00dc");
-    new DataView(chunk.buffer).setUint32(4, jpg.length, true);
-    chunk.set(jpg, 8);
-    moviParts.push(chunk);
-
-    indexEntries.push({
-      chunkId: "00dc",
-      flags: 0x10,
-      offset: moviDataSize,
-      size: jpg.length
-    });
-    moviDataSize += chunkSize;
-  }
-
-  const moviListSize = 4 + moviDataSize;
-  const idx1DataSize = indexEntries.length * 16;
-  const idx1TotalSize = 8 + idx1DataSize;
-
-  const avihData = new Uint8Array(56);
-  const avihView = new DataView(avihData.buffer);
-  writeU32(avihView, 0, useSecPerFrame);
-  writeU32(avihView, 4, width * height * 3);
-  writeU32(avihView, 8, 0);
-  writeU32(avihView, 12, 0x10);
-  writeU32(avihView, 16, frames.length);
-  writeU32(avihView, 20, 0);
-  writeU32(avihView, 24, 1);
-  writeU32(avihView, 28, width * height * 3);
-  writeU32(avihView, 32, width);
-  writeU32(avihView, 36, height);
-
-  const strhData = new Uint8Array(56);
-  const strhView = new DataView(strhData.buffer);
-  writeStr(strhData, 0, "vids");
-  writeStr(strhData, 4, "MJPG");
-  writeU32(strhView, 20, 1);
-  writeU32(strhView, 24, safeFps);
-  writeU32(strhView, 32, frames.length);
-  writeU32(strhView, 36, width * height * 3);
-  writeU32(strhView, 40, 10000);
-  strhView.setInt16(48, 0, true);
-  strhView.setInt16(50, 0, true);
-  strhView.setInt16(52, Math.min(width, 32767), true);
-  strhView.setInt16(54, Math.min(height, 32767), true);
-
-  const strfData = new Uint8Array(40);
-  const strfView = new DataView(strfData.buffer);
-  writeU32(strfView, 0, 40);
-  writeU32(strfView, 4, width);
-  writeU32(strfView, 8, height);
-  strfView.setUint16(12, 1, true);
-  strfView.setUint16(14, 24, true);
-  writeStr(strfData, 16, "MJPG");
-  writeU32(strfView, 20, width * height * 3);
-
-  const strlDataSize = (8 + 56) + (8 + 40);
-  const strlListSize = 4 + strlDataSize;
-  const hdrlDataSize = (8 + 56) + (8 + strlListSize);
-  const hdrlListSize = 4 + hdrlDataSize;
-
-  const riffPayloadSize = 4 + (8 + hdrlListSize) + (8 + moviListSize) + idx1TotalSize;
-  const out = new Uint8Array(8 + riffPayloadSize);
-  const view = new DataView(out.buffer);
-
-  let pos = 0;
-  writeStr(out, pos, "RIFF"); writeU32(view, pos + 4, riffPayloadSize); pos += 8;
-  writeStr(out, pos, "AVI "); pos += 4;
-
-  writeStr(out, pos, "LIST"); writeU32(view, pos + 4, hdrlListSize); pos += 8;
-  writeStr(out, pos, "hdrl"); pos += 4;
-
-  writeStr(out, pos, "avih"); writeU32(view, pos + 4, 56); out.set(avihData, pos + 8); pos += 64;
-
-  writeStr(out, pos, "LIST"); writeU32(view, pos + 4, strlListSize); pos += 8;
-  writeStr(out, pos, "strl"); pos += 4;
-  writeStr(out, pos, "strh"); writeU32(view, pos + 4, 56); out.set(strhData, pos + 8); pos += 64;
-  writeStr(out, pos, "strf"); writeU32(view, pos + 4, 40); out.set(strfData, pos + 8); pos += 48;
-
-  writeStr(out, pos, "LIST"); writeU32(view, pos + 4, moviListSize); pos += 8;
-  writeStr(out, pos, "movi"); pos += 4;
-  for (const part of moviParts) {
-    out.set(part, pos);
-    pos += part.length;
-  }
-
-  writeStr(out, pos, "idx1"); writeU32(view, pos + 4, idx1DataSize); pos += 8;
-  for (const entry of indexEntries) {
-    writeStr(out, pos, entry.chunkId);
-    writeU32(view, pos + 4, entry.flags);
-    writeU32(view, pos + 8, entry.offset);
-    writeU32(view, pos + 12, entry.size);
-    pos += 16;
-  }
-
-  return new Blob([out], { type: "video/avi" });
-}
-
-/* ============================================================
-   Capture thumbnail data URL at a specific timestamp
-   ============================================================ */
-async function captureThumbnailAt(timeSec) {
-  const videoEl = $("videoEl");
-  if (!videoEl || !videoEl.src) return null;
-  const prevTime = videoEl.currentTime || 0;
-  const wasPaused = videoEl.paused;
-  try {
-    videoEl.pause();
-    const maxDur = resolveVideoDuration(videoEl);
-    const target = clamp(Number(timeSec) || 0, 0, Math.max(0, maxDur - 0.1));
-    videoEl.currentTime = target;
-    await new Promise((resolve) => {
-      if (Math.abs(videoEl.currentTime - target) < 0.2 && videoEl.readyState >= 2) return resolve();
-      const onSeek = () => {
-        videoEl.removeEventListener("seeked", onSeek);
-        resolve();
-      };
-      videoEl.addEventListener("seeked", onSeek);
-      setTimeout(() => {
-        videoEl.removeEventListener("seeked", onSeek);
-        resolve();
-      }, 900);
-    });
-    const thumbCanvas = document.createElement("canvas");
-    thumbCanvas.width = 270;
-    thumbCanvas.height = 480;
-    drawFrameToCanvas(videoEl, thumbCanvas, target, false);
-    return thumbCanvas.toDataURL("image/jpeg", 0.78);
-  } catch (e) {
-    return null;
-  } finally {
-    videoEl.currentTime = prevTime;
-    if (!wasPaused) videoEl.play().catch(() => {});
-  }
-}
-
 function applyStyleToTarget(target, preset) {
   target.font = preset.font;
   target.color = preset.color;
@@ -1309,34 +1151,44 @@ function contextTitleAndTags(signals, start, end, pos) {
   const a = signals.audio_peak || 0;
   const m = signals.motion || 0;
   const speech = signals.speech || 0;
+  const sustain = signals.sustain || 0;
   const mm = Math.floor(start / 60);
   const ss = String(Math.floor(start % 60)).padStart(2, "0");
   const clock = `${mm}:${ss}`;
   const lenSec = Math.max(1, Math.round((end || start) - start));
   const pool = (typeof VIRAL_HASHTAGS !== "undefined" && VIRAL_HASHTAGS.length) ? VIRAL_HASHTAGS : ["#gameplay #live #fyp"];
-  let title = `JOGADA AOS ${clock}`;
-  let tags = ["#gameplay", "#live", "#fyp"];
+  const base = ["#gameplay", "#live", "#fyp"];
+  let title = `🔥 MOMENTO FORTE AOS ${clock}`;
+  let tags = base;
+  let why = `Energia de áudio e ação aos ${clock} · corte de ${lenSec}s`;
   if (signals.said) {
-    title = `FALOU "${String(signals.said).toUpperCase()}" AOS ${clock}`;
-    tags = ["#clutch", "#live", "#fyp", "#gaming"];
-  } else if (speech > 0.62 && a > 0.55) {
-    title = `FALA E GRITO AOS ${clock}`;
-    tags = ["#reacao", "#live", "#fyp", "#gaming"];
-  } else if (speech > 0.5) {
-    title = `TRECHO COM FALA AOS ${clock}`;
-    tags = ["#live", "#gameplay", "#shorts", "#fyp"];
-  } else if (m > a + 0.08 && m > 0.4) {
-    title = `CENA MUDOU FORTE AOS ${clock}`;
-    tags = ["#highlight", "#gameplay", "#fyp", "#fy"];
-  } else if (a > 0.72) {
-    title = `PICO DE ÁUDIO AOS ${clock}`;
+    title = `🗣️ GRITOU "${String(signals.said).toUpperCase()}" AOS ${clock}`;
+    tags = ["#clutch", "#reacao", "#live", "#fyp"];
+    why = `Disse "${signals.said}" aos ${clock} · corte de ${lenSec}s`;
+  } else if (speech > 0.62 && a > 0.6) {
+    title = `😱 GRITO E REAÇÃO AOS ${clock}`;
     tags = ["#reacao", "#clutch", "#live", "#fyp"];
+    why = `Fala + pico de áudio aos ${clock} · corte de ${lenSec}s`;
+  } else if (a > 0.78 && sustain > 0.45) {
+    title = `💥 PICO MÁXIMO AOS ${clock}`;
+    tags = ["#highlight", "#clutch", "#live", "#fyp"];
+    why = `Áudio alto sustentado aos ${clock} · corte de ${lenSec}s`;
+  } else if (m > 0.62 && a > 0.45) {
+    title = `🎮 AÇÃO INTENSA AOS ${clock}`;
+    tags = ["#gameplay", "#highlight", "#fyp", "#gaming"];
+    why = `Muita ação + som forte aos ${clock} · corte de ${lenSec}s`;
+  } else if (m > a + 0.1 && m > 0.45) {
+    title = `🎬 TROCA DE CENA AOS ${clock}`;
+    tags = ["#highlight", "#gameplay", "#fyp"];
+    why = `Cena mudou forte aos ${clock} · corte de ${lenSec}s`;
+  } else if (speech > 0.55) {
+    title = `🎙️ FALA MARCANTE AOS ${clock}`;
+    tags = ["#live", "#gameplay", "#shorts", "#fyp"];
+    why = `Trecho com fala aos ${clock} · corte de ${lenSec}s`;
   } else if (pos > 0.75) {
-    title = `FECHO DA JANELA AOS ${clock}`;
+    title = `🏁 FINAL ÉPICO AOS ${clock}`;
     tags = ["#clutch", "#highlight", "#fyp", "#gaming"];
-  } else if (pos < 0.2) {
-    title = `COMEÇO FORTE AOS ${clock}`;
-    tags = ["#gameplay", "#live", "#fy", "#fyp"];
+    why = `Fecho da janela aos ${clock} · corte de ${lenSec}s`;
   }
   const extra = String(pool[Math.floor(start) % pool.length] || "")
     .split(/\s+/)
@@ -1347,19 +1199,12 @@ function contextTitleAndTags(signals, start, end, pos) {
     const clean = tag.startsWith("#") ? tag : `#${tag}`;
     if (!hashtags.includes(clean)) hashtags.push(clean);
   });
-  const why = signals.said
-    ? `Falou "${signals.said}" aos ${clock} · corte de ${lenSec}s`
-    : speech > 0.5
-      ? `Fala detectada aos ${clock} · corte de ${lenSec}s`
-      : m > a
-        ? `Troca de cena aos ${clock} · corte de ${lenSec}s`
-        : `Pico de áudio aos ${clock} · corte de ${lenSec}s`;
   return { title, hashtags: hashtags.slice(0, 8), why };
 }
 
 async function sampleMotionSeries(videoEl, startSec, endSec) {
   const span = Math.max(1, endSec - startSec);
-  const maxSamples = 32;
+  const maxSamples = 48;
   const step = Math.max(1, span / maxSamples);
   const c = document.createElement("canvas");
   c.width = 48;
@@ -1375,7 +1220,7 @@ async function sampleMotionSeries(videoEl, startSec, endSec) {
     await new Promise((resolve) => {
       const done = () => resolve();
       videoEl.addEventListener("seeked", done, { once: true });
-      setTimeout(done, 700);
+      setTimeout(done, 450);
     });
     try {
       ctx.drawImage(videoEl, 0, 0, c.width, c.height);
@@ -1437,167 +1282,9 @@ function applyPublishPreset(net) {
 }
 
 function clipDownloadBase(clip) {
-  const raw = String((clip && (clip.viral_title || clip.transcript)) || "corte");
-  const slug = raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-zA-Z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, "-")
-    .slice(0, 70);
   const idx = String((clip && clip.idx) || 1).padStart(2, "0");
-  return `${idx}-${slug || "corte"}`;
-}
-
-function titleFromTranscript(text) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
-  if (clean.length < 4) return "";
-  let line = clean.split(/[.!?]/)[0].trim();
-  if (line.length < 4) line = clean;
-  if (line.length > 58) line = line.slice(0, 56).trim();
-  return line.toUpperCase();
-}
-
-function hashtagsFromTranscript(text) {
-  const stop = new Set(["que", "nao", "pra", "para", "com", "uma", "uns", "das", "dos", "ele", "ela", "isso", "esse", "essa", "aqui", "ali", "meu", "minha", "voce", "vai", "foi", "tem", "mas", "por", "como", "mais", "muito", "bem", "entao", "porque", "jogo", "mano", "cara", "tipo", "sobre", "quando", "onde", "essa", "esse", "dela", "dele", "nos", "nas", "num", "numa", "este", "esta", "sao", "ser", "ter", "seu", "sua"]);
-  const words = String(text || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .match(/[a-z0-9]{4,}/g) || [];
-  const freq = {};
-  words.forEach((w) => {
-    if (!stop.has(w)) freq[w] = (freq[w] || 0) + 1;
-  });
-  const picked = Object.entries(freq)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 4)
-    .map(([w]) => "#" + w);
-  const tags = [];
-  [...picked, "#fyp", "#gaming", "#live", "#shorts"].forEach((tag) => {
-    if (!tags.includes(tag)) tags.push(tag);
-  });
-  return tags.slice(0, 8);
-}
-
-function resampleTo16k(samples, fromRate) {
-  if (!samples || !samples.length) return new Float32Array(0);
-  if (fromRate === 16000) return samples;
-  const ratio = fromRate / 16000;
-  const outLen = Math.max(1, Math.floor(samples.length / ratio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const x = i * ratio;
-    const i0 = Math.floor(x);
-    const i1 = Math.min(samples.length - 1, i0 + 1);
-    const f = x - i0;
-    out[i] = samples[i0] * (1 - f) + samples[i1] * f;
-  }
-  return out;
-}
-
-async function getWhisperTranscriber() {
-  if (window.__cfWhisper) return window.__cfWhisper;
-  if (window.__cfWhisperLoading) return window.__cfWhisperLoading;
-  window.__cfWhisperLoading = (async () => {
-    const mod = await import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2");
-    if (mod.env) {
-      mod.env.allowLocalModels = false;
-      mod.env.useBrowserCache = true;
-    }
-    const pipe = await mod.pipeline("automatic-speech-recognition", "Xenova/whisper-base", { quantized: true });
-    window.__cfWhisper = pipe;
-    return pipe;
-  })();
-  try {
-    return await window.__cfWhisperLoading;
-  } finally {
-    window.__cfWhisperLoading = null;
-  }
-}
-
-async function captureClipPcm16k(videoEl, startSec, seconds) {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!window.__cfAudioCtx) window.__cfAudioCtx = new AudioCtx();
-  const ctx = window.__cfAudioCtx;
-  if (ctx.state === "suspended") await ctx.resume().catch(() => {});
-  if (!window.__cfMediaSource) {
-    window.__cfMediaSource = ctx.createMediaElementSource(videoEl);
-    window.__cfMediaSource.connect(ctx.destination);
-  }
-  const proc = ctx.createScriptProcessor(4096, 1, 1);
-  const chunks = [];
-  proc.onaudioprocess = (ev) => {
-    const data = ev.inputBuffer.getChannelData(0);
-    chunks.push(new Float32Array(data));
-  };
-  window.__cfMediaSource.connect(proc);
-  proc.connect(ctx.destination);
-
-  const prevVol = videoEl.volume;
-  const prevMuted = videoEl.muted;
-  videoEl.muted = false;
-  videoEl.volume = 1;
-  const landed = await seekVideoExactly(videoEl, startSec, resolveVideoDuration(videoEl) || startSec + seconds);
-  try { await videoEl.play(); } catch (e) {}
-  await new Promise((r) => setTimeout(r, Math.max(2, seconds) * 1000));
-  try { videoEl.pause(); } catch (e) {}
-  videoEl.volume = prevVol;
-  videoEl.muted = prevMuted;
-
-  try { window.__cfMediaSource.disconnect(proc); } catch (e) {}
-  try { proc.disconnect(); } catch (e) {}
-  proc.onaudioprocess = null;
-
-  let total = 0;
-  chunks.forEach((c) => { total += c.length; });
-  if (total < ctx.sampleRate) return null;
-  const joined = new Float32Array(total);
-  let pos = 0;
-  chunks.forEach((c) => {
-    joined.set(c, pos);
-    pos += c.length;
-  });
-  const pcm = resampleTo16k(joined, ctx.sampleRate || 48000);
-  return { pcm, landed };
-}
-
-async function transcribeClipsForTitles(videoEl, clips, onProgress) {
-  if (!clips || !clips.length || !videoEl) return;
-  const batch = clips.slice(0, 12);
-  let transcriber = null;
-  try {
-    if (typeof onProgress === "function") onProgress(0, batch.length, "carregando voz");
-    transcriber = await getWhisperTranscriber();
-  } catch (e) {
-    console.warn("Whisper:", e);
-    return;
-  }
-  for (let i = 0; i < batch.length; i++) {
-    const clip = batch[i];
-    if (typeof onProgress === "function") onProgress(i + 1, batch.length, "ouvindo");
-    try {
-      const span = Math.max(4, (clip.end || 0) - (clip.start || 0));
-      const from = (clip.start || 0) + Math.min(2, span * 0.15);
-      const heard = await captureClipPcm16k(videoEl, from, Math.min(8, span));
-      if (!heard || !heard.pcm || heard.pcm.length < 16000) continue;
-      const result = await transcriber(heard.pcm, { language: "portuguese", task: "transcribe" });
-      const text = String((result && result.text) || "").replace(/\s+/g, " ").trim();
-      if (text.length < 4) continue;
-      const title = titleFromTranscript(text);
-      if (!title) continue;
-      clip.transcript = text;
-      clip.viral_title = title;
-      clip.hashtags = hashtagsFromTranscript(text);
-      if (!clip.signals) clip.signals = {};
-      clip.signals.said = text.slice(0, 80);
-      clip.signals.why = text;
-    } catch (err) {
-      console.warn("transcribe clip", err);
-    }
-    renderClipList();
-  }
+  const score = Math.round((clip && clip.score) || 0);
+  return `clip_${idx}_score${score}`;
 }
 
 async function analyzeMoments() {
@@ -1649,54 +1336,6 @@ async function analyzeMoments() {
   if (momentsCard) momentsCard.classList.remove("collapsed");
 
   try {
-  let audioEnvelope = null;
-  try {
-    if (state.file && state.file.size <= 180 * 1024 * 1024) {
-      const arrayBuf = await state.file.arrayBuffer();
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-        const ch = decoded.getChannelData(0);
-        const sampleRate = decoded.sampleRate;
-        const winSamples = Math.max(1, Math.floor(sampleRate * 0.25));
-        const buckets = Math.ceil(ch.length / winSamples);
-        audioEnvelope = new Float32Array(buckets);
-        window.__cfSpeechEnv = new Float32Array(buckets);
-        let maxRms = 0.0001;
-        let maxSpeech = 0.0001;
-        for (let b = 0; b < buckets; b++) {
-          let sumSq = 0;
-          let zc = 0;
-          const from = b * winSamples;
-          const to = Math.min(ch.length, from + winSamples);
-          let prev = 0;
-          for (let i = from; i < to; i++) {
-            const s = ch[i];
-            sumSq += s * s;
-            if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zc++;
-            prev = s;
-          }
-          const n = Math.max(1, to - from);
-          const rms = Math.sqrt(sumSq / n);
-          const zcr = zc / n;
-          const speech = rms * (zcr > 0.02 && zcr < 0.18 ? 1 : 0.25);
-          audioEnvelope[b] = rms;
-          window.__cfSpeechEnv[b] = speech;
-          if (rms > maxRms) maxRms = rms;
-          if (speech > maxSpeech) maxSpeech = speech;
-        }
-        for (let b = 0; b < buckets; b++) {
-          audioEnvelope[b] = audioEnvelope[b] / maxRms;
-          window.__cfSpeechEnv[b] = window.__cfSpeechEnv[b] / maxSpeech;
-        }
-        ctx.close().catch(() => {});
-      }
-    }
-  } catch (e) {
-    audioEnvelope = null;
-  }
-
   btn.textContent = "⏳ Medindo movimento...";
   let motionSeries = [];
   try {
@@ -1710,21 +1349,9 @@ async function analyzeMoments() {
   const candidates = [];
   for (let t = startSec; t + clipLen <= endSec + 0.05; t += step) {
     let audioPeak = 0;
-    let audioSum = 0;
     let highCount = 0;
     let totalBuckets = 0;
-    if (audioEnvelope && audioEnvelope.length) {
-      const bStart = Math.max(0, Math.floor(t * 4));
-      const bEnd = Math.min(audioEnvelope.length, Math.floor((t + clipLen) * 4));
-      for (let b = bStart; b < bEnd; b++) {
-        const val = audioEnvelope[b] || 0;
-        audioSum += val;
-        if (val > audioPeak) audioPeak = val;
-        if (val >= 0.62) highCount++;
-        totalBuckets++;
-      }
-    }
-    const audioMean = totalBuckets ? audioSum / totalBuckets : 0.4;
+    const audioMean = 0.4;
     let motion = 0;
     let motionN = 0;
     for (const s of motionSeries) {
@@ -1735,16 +1362,7 @@ async function analyzeMoments() {
     }
     motion = motionN ? Math.min(0.99, motion / motionN) : 0.4;
     const sustain = totalBuckets ? Math.min(1, highCount / totalBuckets) : 0.35;
-    const climax = audioPeak * 0.55 + audioMean * 0.25 + motion * 0.2;
     let speech = 0;
-    let speechN = 0;
-    const speechEnv = window.__cfSpeechEnv;
-    if (speechEnv && speechEnv.length) {
-      const bStart = Math.max(0, Math.floor(t * 4));
-      const bEnd = Math.min(speechEnv.length, Math.floor((t + clipLen) * 4));
-      for (let b = bStart; b < bEnd; b++) { speech += speechEnv[b] || 0; speechN++; }
-    }
-    speech = speechN ? speech / speechN : 0;
     let said = "";
     try {
       const tracks = videoEl.textTracks;
@@ -1763,17 +1381,16 @@ async function analyzeMoments() {
         }
       }
     } catch (e) {}
-    const rawScore = Math.round(100 * (0.40 * speech + 0.30 * audioPeak + 0.30 * motion));
-    const score = clamp(rawScore, 12, 99);
+    const combined = 0.60 * motion + 0.25 * sustain + 0.15 * speech;
     const pos = windowSpan > 0 ? (t - startSec) / windowSpan : 0.5;
-    const signals = { audio_peak: audioPeak || audioMean, motion, intensity: climax, speech, said };
+    const signals = { audio_peak: audioPeak || audioMean, motion, intensity: combined, speech, sustain, said };
     const ctxMeta = contextTitleAndTags(signals, t, t + clipLen, pos);
     signals.why = ctxMeta.why;
     candidates.push({
       idx: candidates.length + 1,
       start: Number(t.toFixed(2)),
       end: Number((t + clipLen).toFixed(2)),
-      score,
+      score: combined,
       viral_title: ctxMeta.title,
       hashtags: ctxMeta.hashtags,
       signals,
@@ -1792,7 +1409,7 @@ async function analyzeMoments() {
         idx: i + 1,
         start: Number(t.toFixed(2)),
         end: Number((t + clipLen).toFixed(2)),
-        score: 55,
+        score: 0.5,
         viral_title: ctxMeta.title,
         hashtags: ctxMeta.hashtags,
         signals,
@@ -1800,6 +1417,17 @@ async function analyzeMoments() {
       });
     }
   }
+
+  let cMin = Infinity;
+  let cMax = -Infinity;
+  candidates.forEach((c) => {
+    if (c.score < cMin) cMin = c.score;
+    if (c.score > cMax) cMax = c.score;
+  });
+  if (!Number.isFinite(cMin) || cMax - cMin < 0.02) cMax = cMin + 0.02;
+  candidates.forEach((c) => {
+    c.score = Math.round(35 + 64 * ((c.score - cMin) / (cMax - cMin)));
+  });
 
   renderHeatmap(candidates.map(c => c.score));
 
@@ -1811,7 +1439,7 @@ async function analyzeMoments() {
     topClips.push(c);
     if (topClips.length >= clipTargetCount) break;
   }
-  topClips.sort((a, b) => a.start - b.start);
+  topClips.sort((a, b) => b.score - a.score);
 
   state.clips = topClips;
   renderClipList();
@@ -1825,14 +1453,6 @@ async function analyzeMoments() {
   state.clips = topClips;
   renderClipList();
   if (topClips.length > 0) selectClip(topClips[0]);
-  btn.textContent = "🎙 Transcrevendo o que foi falado...";
-  await transcribeClipsForTitles(videoEl, topClips, (i, n, phase) => {
-    btn.textContent = phase === "carregando voz"
-      ? "🎙 Baixando reconhecimento de voz (só na 1ª vez)..."
-      : `🎙 Transcrevendo ${i}/${n}...`;
-  });
-  state.clips = topClips;
-  renderClipList();
   } catch (err) {
     console.error("analyzeMoments:", err);
     if ($("clipList")) {
@@ -1920,13 +1540,9 @@ function openClipPreviewModal(clip) {
 }
 
 function getSelectedExportFormatInfo() {
-  const mode = $("expMode")?.value || "mp4";
-  const tierKey = $("expTier")?.value || "720p30";
-  const isAvi = mode === "avi";
-  const is60 = tierKey.endsWith("60");
-  const fps = is60 ? 60 : 30;
-  const ext = isAvi ? "avi" : "mp4";
-  return { mode, tierKey, isAvi, fps, ext };
+  const tierKey = $("expTier")?.value || "720p60";
+  const tier = TIER_MAP[tierKey] || TIER_MAP["720p60"];
+  return { mode: "mp4", tierKey, isAvi: false, fps: tier.fps, ext: "mp4" };
 }
 
 async function exportAndDownloadClip(clip) {
@@ -1939,8 +1555,10 @@ async function exportAndDownloadClip(clip) {
     startOverride: clip.start,
     endOverride: clip.end,
     autoDownload: false,
-    fileName: clipDownloadBase(clip)
+    fileName: clipDownloadBase(clip),
+    progressCb: (pct, label) => updateClipProgress(clip, pct, label)
   });
+  updateClipProgress(clip, null);
   if (!result || !result.url) return;
 
   triggerBlobDownload(result.url, result.fileName);
@@ -1969,7 +1587,7 @@ function renderClipList() {
     return;
   }
 
-  list.innerHTML = state.clips.map((c, i) => {
+  list.innerHTML = `<p class="signal" style="margin:0 0 10px">Ordenado da <b>maior nota</b> para a menor nota.</p>` + state.clips.map((c, i) => {
     const color = c.score >= 70 ? "var(--good)" : c.score >= 45 ? "var(--warn)" : "var(--bad)";
     const thumbHtml = c.thumb
       ? `<img src="${c.thumb}" alt="Miniatura clipe ${c.idx}" style="width:46px;height:82px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex:none">`
@@ -1983,6 +1601,8 @@ function renderClipList() {
           <div class="viral">🎯 <span class="clipTitleTxt">${c.viral_title}</span> <button type="button" class="ghost small editTitleBtn" title="Editar título" style="padding:2px 8px">✏️</button></div>
           <div class="tags"><span class="clipTagsTxt">${(c.hashtags || []).join(" ")}</span> <button type="button" class="ghost small editTagsBtn" title="Editar hashtags" style="padding:2px 8px">✏️</button></div>
           <div class="signal">${c.signals.why || "Trecho forte neste horário"}</div>
+          <div class="dlProgWrap" style="display:none;height:6px;margin-top:6px;border-radius:99px;background:rgba(34,197,94,.15);overflow:hidden"><div class="dlProgBar" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div></div>
+          <div class="dlProgTxt signal" style="display:none;margin-top:2px"></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;min-width:96px">
           <button type="button" class="small ghost viewClipBtn">👁 Visualizar</button>
@@ -2063,8 +1683,10 @@ function renderClipList() {
           startOverride: c.start,
           endOverride: c.end,
           autoDownload: false,
-          fileName: clipDownloadBase(c)
+          fileName: clipDownloadBase(c),
+          progressCb: (pct, label) => updateClipProgress(c, pct, label)
         });
+        updateClipProgress(c, null);
         if (!result || !result.blob) continue;
         if (dirHandle) {
           const fh = await dirHandle.getFileHandle(result.fileName, { create: true });
@@ -2077,6 +1699,52 @@ function renderClipList() {
         if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 120000);
       }
     };
+  }
+}
+
+function updateClipProgress(clip, pct, label) {
+  const i = state.clips.indexOf(clip);
+  if (i < 0) return;
+  const row = document.querySelector(`.clipItem[data-clip-idx="${i}"]`);
+  if (!row) return;
+  const wrap = row.querySelector(".dlProgWrap");
+  const bar = row.querySelector(".dlProgBar");
+  const txt = row.querySelector(".dlProgTxt");
+  if (!wrap) return;
+  if (pct === null || pct === undefined) {
+    wrap.style.display = "none";
+    if (txt) txt.style.display = "none";
+    return;
+  }
+  wrap.style.display = "block";
+  if (bar) bar.style.width = `${clamp(pct, 0, 100)}%`;
+  if (txt) {
+    txt.style.display = "block";
+    txt.textContent = label || "";
+  }
+}
+
+function initExportOptions() {
+  const tierSel = $("expTier");
+  if (tierSel) {
+    const options = [
+      ["720p60", "720 × 1280 · 60 fps"],
+      ["1080p60", "1080 × 1920 · 60 fps · plano 7 dias"],
+      ["1440p60", "1440 × 2560 (2K) · 60 fps · plano 7 dias"]
+    ];
+    tierSel.innerHTML = options
+      .map(([v, l]) => `<option value="${v}"${v === "720p60" ? " selected" : ""}>${l}</option>`)
+      .join("");
+  }
+  const modeSel = $("expMode");
+  if (modeSel) {
+    let prev = modeSel.previousElementSibling;
+    while (prev && prev.tagName === "LABEL") {
+      const toRemove = prev;
+      prev = prev.previousElementSibling;
+      toRemove.remove();
+    }
+    modeSel.remove();
   }
 }
 
@@ -2180,37 +1848,6 @@ async function generateAutomaticCaptionsFromAudio() {
   }
 }
 
-function startBrowserSpeechCaptioning() {
-  const statusEl = $("autoCaptionStatus");
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRec) {
-    if (statusEl) statusEl.textContent = "Reconhecimento de voz não suportado neste navegador.";
-    return;
-  }
-  try {
-    const rec = new SpeechRec();
-    rec.lang = "pt-BR";
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    if (statusEl) statusEl.textContent = "🎙 Ouvindo fala no microfone (fale agora)...";
-    rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) {
-        const curT = Number((($("videoEl")?.currentTime) || 0).toFixed(1));
-        state.captions.push({ start: curT, end: Number((curT + 3.5).toFixed(1)), text: transcript.toUpperCase() });
-        renderCaptionList();
-        if (statusEl) statusEl.textContent = `✅ Legenda adicionada: "${transcript.toUpperCase()}"`;
-      }
-    };
-    rec.onerror = (ev) => {
-      if (statusEl) statusEl.textContent = `Aviso de voz (${ev.error || "microfone"}).`;
-    };
-    rec.start();
-  } catch (e) {
-    if (statusEl) statusEl.textContent = "Não foi possível iniciar o microfone neste navegador.";
-  }
-}
-
 function initCaptions() {
   if ($("addCapBtn")) {
     $("addCapBtn").onclick = () => {
@@ -2223,7 +1860,6 @@ function initCaptions() {
   if ($("srtBtn")) $("srtBtn").onclick = exportSrt;
 
   if ($("autoGenCaptionsBtn")) $("autoGenCaptionsBtn").onclick = generateAutomaticCaptionsFromAudio;
-  if ($("autoVoiceCaptionsBtn")) $("autoVoiceCaptionsBtn").onclick = startBrowserSpeechCaptioning;
 }
 
 function drawAspectFillCrop(ctx, videoEl, crop, dx, dy, dw, dh) {
@@ -2577,11 +2213,9 @@ function startPreviewLoop() {
 }
 
 const TIER_MAP = {
-  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 5000000 },
-  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 7000000 },
-  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 2800000 },
-  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 4000000 },
-  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 9000000 }
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 14000000 },
+  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 20000000 }
 };
 
 function hasWeeklyPlan() {
@@ -2668,14 +2302,12 @@ async function exportVerticalCut(opts = {}) {
     alert("1080p e 2K só liberam com a assinatura de 7 dias ativa.");
     return;
   }
-  let spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
-  spec.fps = fmtInfo.fps;
+  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
 
   if (isMobileDevice()) {
     spec.w = Math.min(spec.w, 720);
     spec.h = Math.min(spec.h, 1280);
-    spec.fps = Math.min(spec.fps, 30);
-    spec.bps = Math.min(spec.bps, 2500000);
+    spec.bps = Math.min(spec.bps, 8000000);
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2701,6 +2333,8 @@ async function exportVerticalCut(opts = {}) {
   if (btn) btn.disabled = true;
   state.isExporting = true;
   if ($("expResult")) $("expResult").innerHTML = "";
+  const progressCb = typeof opts.progressCb === "function" ? opts.progressCb : null;
+  if (progressCb) progressCb(5, "Preparando...");
   setExportLog(`Preparando exportação (${spec.w}×${spec.h} · ${spec.fps} fps)...`, 8);
 
   let videoStream = null;
@@ -2709,10 +2343,22 @@ async function exportVerticalCut(opts = {}) {
   let audioDest = null;
   let combinedStream = null;
   let recorder = null;
-  const aviFrames = [];
+  let frameTicker = null;
 
   try {
-    videoStream = offCanvas.captureStream(spec.fps);
+    try {
+      videoStream = offCanvas.captureStream(0);
+      const vTrack = videoStream.getVideoTracks()[0];
+      if (typeof vTrack.requestFrame === "function") {
+        const pushFrame = () => { try { vTrack.requestFrame(); } catch (e) {} };
+        frameTicker = setInterval(pushFrame, Math.max(8, Math.round(1000 / spec.fps)));
+      } else {
+        videoStream.getTracks().forEach(t => t.stop());
+        videoStream = offCanvas.captureStream(spec.fps);
+      }
+    } catch (e) {
+      videoStream = offCanvas.captureStream(spec.fps);
+    }
     const tracks = [...videoStream.getVideoTracks()];
 
     try {
@@ -2742,14 +2388,13 @@ async function exportVerticalCut(opts = {}) {
     combinedStream = new MediaStream(tracks);
 
     const candidateMimeTypes = [
-      "video/webm;codecs=vp8,opus",
-      "video/webm;codecs=vp9,opus",
-      "video/webm;codecs=vp8",
-      "video/webm",
+      "video/mp4;codecs=avc1.640028,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D401F,mp4a.40.2",
       "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-      "video/mp4;codecs=avc1.4D001E,mp4a.40.2",
-      "video/mp4;codecs=avc1,mp4a.40.2",
-      "video/mp4"
+      "video/mp4",
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm"
     ];
     const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
     const isMp4Recording = mimeType.indexOf("mp4") !== -1;
@@ -2787,17 +2432,6 @@ async function exportVerticalCut(opts = {}) {
       drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || landed, false);
     }
 
-    const pushAviFrame = () => {
-      if (!fmtInfo.isAvi || !frameLooksVisible(offCanvas)) return;
-      const dataUrl = offCanvas.toDataURL("image/jpeg", 0.62);
-      const b64 = dataUrl.split(",")[1];
-      if (!b64) return;
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      aviFrames.push(bytes);
-    };
-
     recorder.start(250);
     let mode = "play";
     try {
@@ -2810,8 +2444,6 @@ async function exportVerticalCut(opts = {}) {
     }
 
     let lastUiUpdate = 0;
-    let lastAviFrameMs = 0;
-    const aviEveryMs = 125;
     const wallStart = performance.now();
     let lastCt = videoEl.currentTime || landed;
     let lastMove = wallStart;
@@ -2840,14 +2472,12 @@ async function exportVerticalCut(opts = {}) {
           try { videoEl.pause(); } catch (e) {}
           setExportLog("A reprodução travou. Seguindo quadro a quadro até completar o corte...", 36);
         }
-        if (fmtInfo.isAvi && nowMs - lastAviFrameMs >= aviEveryMs) {
-          lastAviFrameMs = nowMs;
-          pushAviFrame();
-        }
         if (nowMs - lastUiUpdate > 160) {
           lastUiUpdate = nowMs;
           const pct = 10 + clamp(((videoEl.currentTime - landed) / actualDurationSec) * 78, 0, 78);
-          setExportLog(`Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`, pct);
+          const label = `Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`;
+          setExportLog(label, pct);
+          if (progressCb) progressCb(pct, label);
         }
         await new Promise((r) => requestAnimationFrame(r));
       } else {
@@ -2867,15 +2497,14 @@ async function exportVerticalCut(opts = {}) {
           setTimeout(finish, 450);
         });
         drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || seekTo, false);
-        if (fmtInfo.isAvi && performance.now() - lastAviFrameMs >= aviEveryMs) {
-          lastAviFrameMs = performance.now();
-          pushAviFrame();
-        }
+        if (frameTicker) { try { videoStream.getVideoTracks()[0].requestFrame(); } catch (e) {} }
         const shown = videoEl.currentTime || seekTo;
         if (performance.now() - lastUiUpdate > 160) {
           lastUiUpdate = performance.now();
           const pct = 10 + clamp(((shown - landed) / actualDurationSec) * 78, 0, 78);
-          setExportLog(`Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`, pct);
+          const label = `Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`;
+          setExportLog(label, pct);
+          if (progressCb) progressCb(pct, label);
         }
         const spent = performance.now() - frameStarted;
         const lag = (shown - landed) * 1000 - (performance.now() - wallStart);
@@ -2884,6 +2513,7 @@ async function exportVerticalCut(opts = {}) {
       }
     }
 
+    if (frameTicker) { clearInterval(frameTicker); frameTicker = null; }
     const playedSec = Math.max(0.4, Math.min(actualDurationSec, (mode === "step" ? stepT : videoEl.currentTime) - landed));
     try { videoEl.pause(); } catch (e) {}
     if (recorder.state !== "inactive") {
@@ -2902,20 +2532,27 @@ async function exportVerticalCut(opts = {}) {
     try { combinedStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
     try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
 
-    let recExt = fmtInfo.isAvi ? "avi" : "webm";
+    let recExt = "webm";
     let finalBlob = isMp4Recording ? rawBlob : await fixWebmBlobDuration(rawBlob, playedSec);
-    if (!fmtInfo.isAvi) {
+    {
       try {
         setExportLog("Convertendo para MP4 com a duração certa...", 92);
-        const fd = new FormData();
-        fd.append("file", finalBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
-        const resp = await fetch(getDownloadApiBase() + "/api/remux-mp4", { method: "POST", body: fd });
-        if (resp.ok) {
-          const mp4Blob = await resp.blob();
-          if (mp4Blob && mp4Blob.size > 1000) {
-            finalBlob = mp4Blob;
-            recExt = "mp4";
-          }
+        for (const base of getDownloadApiBases()) {
+          try {
+            const fd = new FormData();
+            fd.append("file", finalBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
+            fd.append("fps", String(spec.fps));
+            fd.append("bps", String(spec.bps));
+            const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
+            if (resp.ok) {
+              const mp4Blob = await resp.blob();
+              if (mp4Blob && mp4Blob.size > 1000) {
+                finalBlob = mp4Blob;
+                recExt = "mp4";
+                break;
+              }
+            }
+          } catch (e) {}
         }
       } catch (e) {}
       if (recExt !== "mp4") recExt = isMp4Recording ? "mp4" : "webm";
@@ -2923,17 +2560,11 @@ async function exportVerticalCut(opts = {}) {
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;
 
-    if (fmtInfo.isAvi) {
-      if (!aviFrames.length) pushAviFrame();
-      const aviFps = Math.max(1, Math.min(15, Math.round(aviFrames.length / Math.max(0.5, playedSec)) || 8));
-      finalBlob = buildAviFromJpegFrames(aviFrames, spec.w, spec.h, aviFps);
-      recExt = "avi";
-    }
-
     offCanvas.width = 1;
     offCanvas.height = 1;
 
     const url = URL.createObjectURL(finalBlob);
+    if (progressCb) progressCb(100, "✅ Pronto");
     const short = playedSec < actualDurationSec * 0.75;
     setExportLog(
       short
@@ -2958,6 +2589,8 @@ async function exportVerticalCut(opts = {}) {
     triggerBlobDownload(url, outName);
     setTimeout(() => URL.revokeObjectURL(url), 120000);
   } catch (err) {
+    if (frameTicker) { clearInterval(frameTicker); frameTicker = null; }
+    if (progressCb) progressCb(null);
     if (recorder && recorder.state !== "inactive") {
       try { recorder.stop(); } catch (e) {}
     }
@@ -3009,6 +2642,7 @@ window.addEventListener("DOMContentLoaded", () => {
     initCropControls,
     initTimeline,
     initCaptions,
+    initExportOptions,
     initSourceAndHookEnhancements,
     startPreviewLoop
   ].forEach(fn => {

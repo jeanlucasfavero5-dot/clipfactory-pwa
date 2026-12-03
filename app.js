@@ -1569,8 +1569,8 @@ function openClipPreviewModal(clip) {
 }
 
 function getSelectedExportFormatInfo() {
-  const tierKey = $("expTier")?.value || "720p30";
-  const tier = TIER_MAP[tierKey] || TIER_MAP["720p30"];
+  const tierKey = $("expTier")?.value || "720p60";
+  const tier = TIER_MAP[tierKey] || TIER_MAP["720p60"];
   return { mode: "mp4", tierKey, isAvi: false, fps: tier.fps, ext: "mp4" };
 }
 
@@ -2242,11 +2242,9 @@ function startPreviewLoop() {
 }
 
 const TIER_MAP = {
-  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
-  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
-  "720p60":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
-  "1080p60": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
-  "1440p60": { w: 1440, h: 2560, fps: 30, bps: 8000000 }
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 14000000 },
+  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 20000000 }
 };
 
 function hasWeeklyPlan() {
@@ -2333,18 +2331,15 @@ async function exportVerticalCut(opts = {}) {
     alert("1080p e 2K só liberam com a assinatura de 7 dias ativa.");
     return;
   }
-  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
-  spec.fps = 30;
+  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
 
   if (isMobileDevice()) {
-    const allow1080 = hasWeeklyPlan() && spec.w >= 1080;
-    spec.w = allow1080 ? 1080 : 720;
-    spec.h = allow1080 ? 1920 : 1280;
-    spec.bps = allow1080 ? 3200000 : 2200000;
-  } else if (spec.w > 1080 && !hasWeeklyPlan()) {
-    spec.w = 1080;
-    spec.h = 1920;
-    spec.bps = 7000000;
+    // pico de RAM no celular: chunks + blob + upload + mp4 coexistem.
+    // Limitar o bitrate mantém a qualidade social-safe e evita o OOM que fecha a aba/app.
+    spec.bps = Math.min(spec.bps, spec.w > 1080 ? 12000000 : 10000000);
+    if (spec.w > 1080) {
+      setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
+    }
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2383,25 +2378,19 @@ async function exportVerticalCut(opts = {}) {
   let frameTicker = null;
 
   try {
-    let manualFrames = false;
-    let vTrack = null;
     try {
       videoStream = offCanvas.captureStream(0);
-      vTrack = videoStream.getVideoTracks()[0];
-      manualFrames = !!(vTrack && typeof vTrack.requestFrame === "function");
-      if (!manualFrames) {
-        try { videoStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      const vTrack = videoStream.getVideoTracks()[0];
+      if (typeof vTrack.requestFrame === "function") {
+        const pushFrame = () => { try { vTrack.requestFrame(); } catch (e) {} };
+        frameTicker = setInterval(pushFrame, Math.max(8, Math.round(1000 / spec.fps)));
+      } else {
+        videoStream.getTracks().forEach(t => t.stop());
         videoStream = offCanvas.captureStream(spec.fps);
-        vTrack = videoStream.getVideoTracks()[0];
       }
     } catch (e) {
       videoStream = offCanvas.captureStream(spec.fps);
-      vTrack = videoStream.getVideoTracks()[0];
     }
-    const pushPaintedFrame = () => {
-      if (!manualFrames || !vTrack) return;
-      try { vTrack.requestFrame(); } catch (e) {}
-    };
     const tracks = [...videoStream.getVideoTracks()];
 
     try {
@@ -2430,28 +2419,22 @@ async function exportVerticalCut(opts = {}) {
 
     combinedStream = new MediaStream(tracks);
 
-    const mobile = isMobileDevice();
-    const candidateMimeTypes = mobile
-      ? [
-          "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-          "video/mp4;codecs=avc1.4D401E,mp4a.40.2",
-          "video/webm;codecs=vp8,opus",
-          "video/webm"
-        ]
-      : [
-          "video/webm;codecs=vp8,opus",
-          "video/webm;codecs=vp9,opus",
-          "video/webm;codecs=vp8",
-          "video/webm",
-          "video/mp4"
-        ];
+    const candidateMimeTypes = [
+      "video/mp4;codecs=avc1.640028,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D401F,mp4a.40.2",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4",
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm"
+    ];
     const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
     const isMp4Recording = mimeType.indexOf("mp4") !== -1;
 
     recorder = new MediaRecorder(combinedStream, {
       mimeType,
-      videoBitsPerSecond: mobile ? Math.min(spec.bps, 2200000) : Math.min(spec.bps, 3500000),
-      audioBitsPerSecond: mobile ? 96000 : 128000
+      videoBitsPerSecond: spec.bps,
+      audioBitsPerSecond: 192000
     });
 
     const chunks = [];
@@ -2475,12 +2458,10 @@ async function exportVerticalCut(opts = {}) {
     }
 
     drawFrameToCanvas(videoEl, offCanvas, landed, false);
-    pushPaintedFrame();
     const pictureDeadline = performance.now() + 2500;
     while (!frameLooksVisible(offCanvas) && performance.now() < pictureDeadline) {
       await new Promise((r) => setTimeout(r, 150));
       drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || landed, false);
-      pushPaintedFrame();
     }
 
     recorder.start(250);
@@ -2499,13 +2480,11 @@ async function exportVerticalCut(opts = {}) {
     let lastCt = videoEl.currentTime || landed;
     let lastMove = wallStart;
     let stepT = landed;
-    const frameMs = Math.round(1000 / spec.fps);
-    let nextDraw = wallStart;
 
-    while (performance.now() - wallStart < (actualDurationSec + 20) * 1000) {
+    while (performance.now() - wallStart < (actualDurationSec + 30) * 1000) {
       const nowMs = performance.now();
       if (mode === "play") {
-        if (videoEl.ended || videoEl.currentTime >= endSec - 0.04) break;
+        if (videoEl.ended || videoEl.currentTime >= endSec - 0.05) break;
         if (videoEl.paused && videoEl.currentTime < endSec - 0.08) {
           try { await videoEl.play(); } catch (e) { mode = "step"; }
           if (videoEl.paused) {
@@ -2513,38 +2492,29 @@ async function exportVerticalCut(opts = {}) {
             stepT = videoEl.currentTime || stepT;
           }
         }
-        if (nowMs >= nextDraw && videoEl.readyState >= 2) {
+        if (videoEl.readyState >= 2) {
           drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime, false);
-          pushPaintedFrame();
-          nextDraw = nowMs + frameMs;
         }
-        if (videoEl.currentTime > lastCt + 0.02) {
+        if (videoEl.currentTime > lastCt + 0.04) {
           lastCt = videoEl.currentTime;
           lastMove = nowMs;
-        } else if (nowMs - lastMove > 4000 && nowMs - wallStart > 2000) {
+        } else if (nowMs - lastMove > 2000 && nowMs - wallStart > 1500) {
           mode = "step";
           stepT = videoEl.currentTime || landed;
           try { videoEl.pause(); } catch (e) {}
-          setExportLog("A reprodução travou. Seguindo em 30 fps até completar o corte...", 36);
+          setExportLog("A reprodução travou. Seguindo quadro a quadro até completar o corte...", 36);
         }
-        if (nowMs - lastUiUpdate > 200) {
+        if (nowMs - lastUiUpdate > 160) {
           lastUiUpdate = nowMs;
           const pct = 10 + clamp(((videoEl.currentTime - landed) / actualDurationSec) * 78, 0, 78);
           const label = `Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`;
           setExportLog(label, pct);
           if (progressCb) progressCb(pct, label);
         }
-        await new Promise((r) => setTimeout(r, 8));
+        await new Promise((r) => requestAnimationFrame(r));
       } else {
         if (stepT >= endSec - 0.04) break;
-        try {
-          await videoEl.play();
-          if (!videoEl.paused) {
-            mode = "play";
-            lastMove = performance.now();
-            continue;
-          }
-        } catch (e) {}
+        const frameStarted = performance.now();
         const seekTo = Math.min(stepT, endSec);
         await new Promise((resolve) => {
           let done = false;
@@ -2555,21 +2525,23 @@ async function exportVerticalCut(opts = {}) {
             resolve();
           };
           videoEl.addEventListener("seeked", finish);
-          try { videoEl.currentTime = seekTo; } catch (e) { finish(); }
-          setTimeout(finish, 180);
+          videoEl.currentTime = seekTo;
+          setTimeout(finish, 450);
         });
         drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || seekTo, false);
-        pushPaintedFrame();
+        if (frameTicker) { try { videoStream.getVideoTracks()[0].requestFrame(); } catch (e) {} }
         const shown = videoEl.currentTime || seekTo;
-        if (performance.now() - lastUiUpdate > 200) {
+        if (performance.now() - lastUiUpdate > 160) {
           lastUiUpdate = performance.now();
           const pct = 10 + clamp(((shown - landed) / actualDurationSec) * 78, 0, 78);
-          const label = `Montando 30 fps ${fmt(shown)} / ${fmt(endSec)}...`;
+          const label = `Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`;
           setExportLog(label, pct);
           if (progressCb) progressCb(pct, label);
         }
-        stepT += 1 / spec.fps;
-        await new Promise((r) => setTimeout(r, 4));
+        const spent = performance.now() - frameStarted;
+        const lag = (shown - landed) * 1000 - (performance.now() - wallStart);
+        if (lag > 20) await new Promise((r) => setTimeout(r, Math.min(lag, 200)));
+        stepT += lag < -250 ? Math.max(0.2, spent / 1000) : 0.1;
       }
     }
 
@@ -2609,9 +2581,8 @@ async function exportVerticalCut(opts = {}) {
           try {
             const fd = new FormData();
             fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
-            fd.append("fps", "30");
-            fd.append("width", String(spec.w));
-            fd.append("mobile", isMobileDevice() ? "1" : "0");
+            fd.append("fps", String(spec.fps));
+            fd.append("bps", String(spec.bps));
             const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
             if (resp.ok) {
               const mp4Blob = await resp.blob();
@@ -2645,9 +2616,7 @@ async function exportVerticalCut(opts = {}) {
     setExportLog(
       short
         ? `Arquivo salvo com ${fmt(playedSec)} de vídeo real. O celular não segurou os ${fmt(actualDurationSec)} desse trecho.`
-        : (recExt === "mp4"
-          ? `MP4 30 fps pronto · ${fmt(playedSec)}. Aceito no TikTok, Reels, Shorts e Kwai.`
-          : `Sem o servidor novo o arquivo saiu em ${recExt.toUpperCase()} e as redes podem recusar. Publique o server.js.`),
+        : `Corte ${recExt.toUpperCase()} pronto · ${fmt(playedSec)}.`,
       100
     );
     if ($("expResult")) {
@@ -2686,7 +2655,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if ($("drop")) {
     // #drop é um <label for="fileInput">: o clique JÁ abre o seletor nativo.
     // Chamar .click() de novo aqui abria/fechava o seletor duas vezes e cancelava a escolha.
-    if ($("drop").tagName !== "LABEL") {
+      if ($("drop").tagName !== "LABEL") {
       $("drop").onclick = () => $("fileInput").click();
     }
     $("drop").ondragover = (e) => { e.preventDefault(); };

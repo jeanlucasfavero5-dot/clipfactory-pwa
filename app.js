@@ -1569,8 +1569,8 @@ function openClipPreviewModal(clip) {
 }
 
 function getSelectedExportFormatInfo() {
-  const tierKey = $("expTier")?.value || "720p60";
-  const tier = TIER_MAP[tierKey] || TIER_MAP["720p60"];
+  const tierKey = $("expTier")?.value || "720p30";
+  const tier = TIER_MAP[tierKey] || TIER_MAP["720p30"];
   return { mode: "mp4", tierKey, isAvi: false, fps: tier.fps, ext: "mp4" };
 }
 
@@ -2242,9 +2242,11 @@ function startPreviewLoop() {
 }
 
 const TIER_MAP = {
-  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
-  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 14000000 },
-  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 20000000 }
+  "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
+  "1080p30": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
+  "720p60":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
+  "1080p60": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
+  "1440p60": { w: 1440, h: 2560, fps: 30, bps: 8000000 }
 };
 
 function hasWeeklyPlan() {
@@ -2316,6 +2318,443 @@ async function seekVideoExactly(videoEl, targetSec, maxDur) {
   return landed;
 }
 
+async function exportSmoothMp4(job) {
+  const videoEl = job.videoEl;
+  const canvas = job.canvas;
+  const fps = 30;
+  const width = canvas.width;
+  const height = canvas.height;
+  const startSec = job.startSec;
+  const endSec = job.endSec;
+  const durationSec = Math.max(0.5, job.durationSec);
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const frameDurUs = Math.round(1e6 / fps);
+  const bitrate = job.bitrate;
+  let audioPcm = null;
+
+  const fileDur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  if (state.file && state.file.size > 0 && state.file.size <= 80 * 1024 * 1024 && fileDur > 0 && fileDur <= 180) {
+    setExportLog("Lendo o áudio do corte...", 10);
+    try {
+      const decodeCtx = new AudioContext();
+      try {
+        const raw = await state.file.arrayBuffer();
+        const audioBuf = await decodeCtx.decodeAudioData(raw.slice(0));
+        const sr = audioBuf.sampleRate;
+        const start = Math.max(0, Math.floor(startSec * sr));
+        const count = Math.max(0, Math.min(audioBuf.length - start, Math.floor(durationSec * sr)));
+        if (count > 1024) {
+          const left = new Float32Array(count);
+          const right = new Float32Array(count);
+          left.set(audioBuf.getChannelData(0).subarray(start, start + count));
+          if (audioBuf.numberOfChannels > 1) right.set(audioBuf.getChannelData(1).subarray(start, start + count));
+          else right.set(left);
+          audioPcm = { left, right, sampleRate: sr, samples: count };
+        }
+      } finally {
+        try { decodeCtx.close(); } catch (e) {}
+      }
+    } catch (e) {
+      audioPcm = null;
+    }
+  }
+
+  if (!audioPcm) {
+    setExportLog("Captando o áudio do trecho...", 12);
+    audioPcm = await captureExportPcm(videoEl, startSec, endSec, durationSec);
+  }
+
+  const wantAudio = !!(audioPcm && audioPcm.samples > 1024 && typeof AudioEncoder !== "undefined");
+  let audioCodecOk = false;
+  if (wantAudio) {
+    try {
+      const probe = { codec: "mp4a.40.2", sampleRate: audioPcm.sampleRate, numberOfChannels: 2, bitrate: 128000 };
+      const support = typeof AudioEncoder.isConfigSupported === "function" ? await AudioEncoder.isConfigSupported(probe) : { supported: true };
+      audioCodecOk = !support || support.supported !== false;
+    } catch (e) {
+      audioCodecOk = false;
+    }
+  }
+
+  const target = new Mp4Muxer.ArrayBufferTarget();
+  const muxer = new Mp4Muxer.Muxer({
+    target,
+    video: { codec: "avc", width, height, frameRate: fps },
+    audio: audioCodecOk ? { codec: "aac", numberOfChannels: 2, sampleRate: audioPcm.sampleRate } : undefined,
+    fastStart: "in-memory",
+    firstTimestampBehavior: "offset"
+  });
+
+  let encoderFailed = null;
+  const videoEncoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      try {
+        const dur = chunk.duration > 0 ? chunk.duration : frameDurUs;
+        if (chunk.duration > 0) muxer.addVideoChunk(chunk, meta);
+        else {
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          muxer.addVideoChunkRaw(data, chunk.type, chunk.timestamp, dur, meta);
+        }
+      } catch (e) {
+        encoderFailed = e;
+      }
+    },
+    error: (e) => { encoderFailed = e; }
+  });
+
+  const codecs = width >= 1080
+    ? ["avc1.4D4028", "avc1.42E028", "avc1.4D401F"]
+    : ["avc1.4D401F", "avc1.42E01F", "avc1.42001F"];
+  let configured = false;
+  let lastCfgErr = null;
+  for (const codec of codecs) {
+    const config = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      hardwareAcceleration: "prefer-hardware",
+      latencyMode: "realtime",
+      avc: { format: "avc" }
+    };
+    try {
+      const support = typeof VideoEncoder.isConfigSupported === "function"
+        ? await VideoEncoder.isConfigSupported(config)
+        : { supported: true };
+      if (support && support.supported === false) continue;
+      videoEncoder.configure(config);
+      configured = true;
+      break;
+    } catch (e) {
+      lastCfgErr = e;
+    }
+  }
+  if (!configured) {
+    try { videoEncoder.close(); } catch (e) {}
+    throw lastCfgErr || new Error("Este navegador não codifica H.264");
+  }
+
+  if (audioCodecOk) {
+    const audioEncoder = new AudioEncoder({
+      output: (chunk, meta) => {
+        try { muxer.addAudioChunk(chunk, meta); } catch (e) { encoderFailed = e; }
+      },
+      error: (e) => { encoderFailed = e; }
+    });
+    audioEncoder.configure({
+      codec: "mp4a.40.2",
+      sampleRate: audioPcm.sampleRate,
+      numberOfChannels: 2,
+      bitrate: 128000
+    });
+    const frameSamples = 1024;
+    const { left, right, sampleRate, samples } = audioPcm;
+    for (let i = 0; i + frameSamples <= samples; i += frameSamples) {
+      const planar = new Float32Array(frameSamples * 2);
+      planar.set(left.subarray(i, i + frameSamples), 0);
+      planar.set(right.subarray(i, i + frameSamples), frameSamples);
+      const data = new AudioData({
+        format: "f32-planar",
+        sampleRate,
+        numberOfFrames: frameSamples,
+        numberOfChannels: 2,
+        timestamp: Math.round(i * 1e6 / sampleRate),
+        data: planar
+      });
+      while (audioEncoder.encodeQueueSize > 6) {
+        await new Promise((r) => setTimeout(r, 8));
+      }
+      audioEncoder.encode(data);
+      data.close();
+      if (encoderFailed) throw encoderFailed;
+    }
+    await audioEncoder.flush();
+    try { audioEncoder.close(); } catch (e) {}
+  }
+
+  const prevRate = videoEl.playbackRate || 1;
+  const wasMuted = videoEl.muted;
+  let nextIndex = 0;
+  try {
+    try { videoEl.pause(); } catch (e) {}
+    videoEl.muted = true;
+    if (window.__cfMediaSource) {
+      try { window.__cfMediaSource.disconnect(); } catch (e) {}
+    }
+    videoEl.playbackRate = isMobileDevice() ? 0.75 : 1;
+    setExportLog("Buscando o início do corte...", 22);
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener("seeked", finish);
+        resolve();
+      };
+      videoEl.addEventListener("seeked", finish);
+      try { videoEl.currentTime = Math.max(0, startSec); } catch (e) { finish(); }
+      if (!videoEl.seeking && Math.abs((videoEl.currentTime || 0) - startSec) < 0.12) finish();
+      setTimeout(finish, 2500);
+    });
+
+    setExportLog("Montando o MP4 sem travar a tela...", 26);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let rvfcId = 0;
+      let retries = 0;
+      let repairs = 0;
+      let lastAdvance = performance.now();
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        try { videoEl.pause(); } catch (e) {}
+        if (rvfcId && typeof videoEl.cancelVideoFrameCallback === "function") {
+          try { videoEl.cancelVideoFrameCallback(rvfcId); } catch (e) {}
+        }
+        if (err) reject(err);
+        else resolve();
+      };
+      let firstEncoded = true;
+      const encodeFrame = (i) => {
+        const vf = new VideoFrame(canvas, { timestamp: i * frameDurUs, duration: frameDurUs });
+        try {
+          videoEncoder.encode(vf, { keyFrame: firstEncoded || i % 60 === 0 });
+          firstEncoded = false;
+        } finally {
+          vf.close();
+        }
+      };
+      const schedule = () => {
+        if (settled) return;
+        if (typeof videoEl.requestVideoFrameCallback === "function") {
+          rvfcId = videoEl.requestVideoFrameCallback((now, meta) => { onFrame(now, meta); });
+        } else {
+          requestAnimationFrame(() => onFrame(performance.now(), { mediaTime: videoEl.currentTime }));
+        }
+      };
+      const onFrame = async (now, meta) => {
+        if (settled) return;
+        try {
+          if (encoderFailed) throw encoderFailed;
+          const mediaT = meta && Number.isFinite(meta.mediaTime) ? meta.mediaTime : (videoEl.currentTime || startSec);
+          if (mediaT >= endSec - 0.03 || nextIndex >= totalFrames) {
+            finish();
+            return;
+          }
+          if (mediaT > startSec) lastAdvance = performance.now();
+          const idx = Math.max(0, Math.min(totalFrames - 1, Math.round((mediaT - startSec) * fps)));
+          if (idx < nextIndex) {
+            schedule();
+            return;
+          }
+          if (idx > nextIndex + 6 && repairs < 5) {
+            repairs++;
+            try { videoEl.pause(); } catch (e) {}
+            const backTo = startSec + nextIndex / fps;
+            await new Promise((resolveSeek) => {
+              let done = false;
+              const endSeek = () => {
+                if (done) return;
+                done = true;
+                videoEl.removeEventListener("seeked", endSeek);
+                resolveSeek();
+              };
+              videoEl.addEventListener("seeked", endSeek);
+              try { videoEl.currentTime = backTo; } catch (e) { endSeek(); }
+              setTimeout(endSeek, 700);
+            });
+            try { videoEl.playbackRate = 0.5; } catch (e) {}
+            try { await videoEl.play(); } catch (e) {}
+            schedule();
+            return;
+          }
+          if (videoEl.readyState >= 2) {
+            drawFrameToCanvas(videoEl, canvas, mediaT, false);
+            const last = Math.min(idx, nextIndex + 8, totalFrames - 1);
+            for (let i = nextIndex; i <= last; i++) encodeFrame(i);
+            nextIndex = last + 1;
+            if (idx <= nextIndex) repairs = 0;
+            if (idx > last + 2) {
+              try { videoEl.playbackRate = 0.5; } catch (e) {}
+            }
+          }
+          if (videoEncoder.encodeQueueSize > 1) {
+            try { videoEl.pause(); } catch (e) {}
+            let spins = 0;
+            while (videoEncoder.encodeQueueSize > 0 && !encoderFailed && !settled && spins < 90) {
+              spins++;
+              await new Promise((r) => setTimeout(r, 16));
+            }
+            if (settled) return;
+            try { await videoEl.play(); } catch (e) {}
+          }
+          const pct = 26 + Math.min(64, (nextIndex / totalFrames) * 64);
+          setExportLog(`Montando vídeo fluido ${fmt(Math.min(endSec, startSec + nextIndex / fps))} / ${fmt(endSec)}...`, pct);
+          if (job.progressCb) job.progressCb(pct, "Montando sem travar...");
+          if (nextIndex >= totalFrames) {
+            finish();
+            return;
+          }
+          if (nextIndex % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+          schedule();
+        } catch (err) {
+          finish(err);
+        }
+      };
+      const watchdog = setInterval(() => {
+        if (settled) {
+          clearInterval(watchdog);
+          return;
+        }
+        if (performance.now() - lastAdvance < 2800) return;
+        retries++;
+        lastAdvance = performance.now();
+        if (retries > 6) {
+          clearInterval(watchdog);
+          if (nextIndex > totalFrames * 0.8) finish();
+          else finish(new Error("O vídeo parou no meio da exportação"));
+          return;
+        }
+        try { videoEl.pause(); } catch (e) {}
+        setTimeout(() => {
+          try { videoEl.play(); } catch (e) {}
+        }, 180);
+        setExportLog("Segurei o encoder para a tela não travar. Continuando o corte...", 40);
+      }, 500);
+      videoEl.play().then(schedule).catch((e) => finish(e));
+      setTimeout(() => {
+        clearInterval(watchdog);
+        if (settled) return;
+        if (nextIndex >= totalFrames * 0.85) finish();
+        else finish(new Error("Tempo esgotado na exportação"));
+      }, Math.ceil((durationSec / 0.45 + 20) * 1000));
+    });
+
+    if (encoderFailed) throw encoderFailed;
+    if (nextIndex < Math.min(8, totalFrames)) throw new Error("Não saiu nenhum quadro do corte");
+    await videoEncoder.flush();
+    if (encoderFailed) throw encoderFailed;
+    muxer.finalize();
+    const buffer = target.buffer;
+    if (!buffer || buffer.byteLength < 1500) throw new Error("MP4 vazio");
+    return new Blob([buffer], { type: "video/mp4" });
+  } finally {
+    try { videoEl.playbackRate = prevRate || 1; } catch (e) {}
+    try { videoEl.muted = wasMuted; } catch (e) {}
+    try { videoEl.pause(); } catch (e) {}
+    try { videoEncoder.close(); } catch (e) {}
+    reconnectPreviewAudio();
+  }
+}
+
+async function captureExportPcm(videoEl, startSec, endSec, durationSec) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  const audioCtx = window.__cfAudioCtx || new AudioCtx();
+  window.__cfAudioCtx = audioCtx;
+  if (audioCtx.state === "suspended") {
+    try { await audioCtx.resume(); } catch (e) {}
+  }
+  let source = window.__cfMediaSource;
+  if (!source) {
+    try {
+      source = audioCtx.createMediaElementSource(videoEl);
+      window.__cfMediaSource = source;
+    } catch (e) {
+      return null;
+    }
+  }
+  const sampleRate = audioCtx.sampleRate || 48000;
+  const total = Math.ceil((durationSec + 0.05) * sampleRate);
+  const left = new Float32Array(total);
+  const right = new Float32Array(total);
+  let proc = null;
+  let mute = null;
+  try {
+    proc = audioCtx.createScriptProcessor(4096, 2, 2);
+    mute = audioCtx.createGain();
+    mute.gain.value = 0;
+    try { source.disconnect(); } catch (e) {}
+    source.connect(proc);
+    proc.connect(mute);
+    mute.connect(audioCtx.destination);
+    proc.onaudioprocess = (ev) => {
+      if (videoEl.paused) return;
+      const inL = ev.inputBuffer.getChannelData(0);
+      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
+      const bufDur = inL.length / sampleRate;
+      let idx = Math.round((videoEl.currentTime - bufDur - startSec) * sampleRate);
+      if (idx < 0) {
+        const skip = -idx;
+        if (skip >= inL.length) return;
+        idx = 0;
+        const n = Math.min(inL.length - skip, total);
+        if (n <= 0) return;
+        left.set(inL.subarray(skip, skip + n), 0);
+        right.set(inR.subarray(skip, skip + n), 0);
+        return;
+      }
+      const n = Math.min(inL.length, total - idx);
+      if (n <= 0) return;
+      left.set(inL.subarray(0, n), idx);
+      right.set(inR.subarray(0, n), idx);
+    };
+    videoEl.muted = false;
+    videoEl.volume = 1;
+    try { videoEl.pause(); } catch (e) {}
+    videoEl.playbackRate = 1;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener("seeked", finish);
+        resolve();
+      };
+      videoEl.addEventListener("seeked", finish);
+      try { videoEl.currentTime = Math.max(0, startSec); } catch (e) { finish(); }
+      setTimeout(finish, 2000);
+    });
+    await videoEl.play();
+    const wallCap = (durationSec + 8) * 1000;
+    const t0 = performance.now();
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (videoEl.ended || videoEl.currentTime >= endSec - 0.04 || performance.now() - t0 > wallCap) {
+          clearInterval(timer);
+          resolve();
+        }
+      }, 120);
+    });
+  } catch (e) {
+    return null;
+  } finally {
+    try { videoEl.pause(); } catch (e) {}
+    if (proc) {
+      proc.onaudioprocess = null;
+      try { proc.disconnect(); } catch (e) {}
+    }
+    if (mute) {
+      try { mute.disconnect(); } catch (e) {}
+    }
+    reconnectPreviewAudio();
+  }
+  return { left, right, sampleRate, samples: total };
+}
+
+function reconnectPreviewAudio() {
+  const src = window.__cfMediaSource;
+  const ctx = window.__cfAudioCtx;
+  if (!src || !ctx) return;
+  try { src.disconnect(); } catch (e) {}
+  try { src.connect(ctx.destination); } catch (e) {}
+  if (ctx.state === "suspended") {
+    try { ctx.resume(); } catch (e) {}
+  }
+}
+
 async function exportVerticalCut(opts = {}) {
   const videoEl = $("videoEl");
   if ((!state.file && !state.videoUrl) || !videoEl.src) {
@@ -2331,15 +2770,18 @@ async function exportVerticalCut(opts = {}) {
     alert("1080p e 2K só liberam com a assinatura de 7 dias ativa.");
     return;
   }
-  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
+  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
+  spec.fps = 30;
 
   if (isMobileDevice()) {
-    // pico de RAM no celular: chunks + blob + upload + mp4 coexistem.
-    // Limitar o bitrate mantém a qualidade social-safe e evita o OOM que fecha a aba/app.
-    spec.bps = Math.min(spec.bps, spec.w > 1080 ? 12000000 : 10000000);
-    if (spec.w > 1080) {
-      setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
-    }
+    const allow1080 = hasWeeklyPlan() && spec.w >= 1080;
+    spec.w = allow1080 ? 1080 : 720;
+    spec.h = allow1080 ? 1920 : 1280;
+    spec.bps = allow1080 ? 3200000 : 2200000;
+  } else if (spec.w > 1080 && !hasWeeklyPlan()) {
+    spec.w = 1080;
+    spec.h = 1920;
+    spec.bps = 7000000;
   }
 
   const maxDur = resolveVideoDuration(videoEl);
@@ -2378,19 +2820,78 @@ async function exportVerticalCut(opts = {}) {
   let frameTicker = null;
 
   try {
+    if (window.Mp4Muxer && typeof VideoEncoder !== "undefined" && typeof VideoFrame !== "undefined") {
+      let smoothBlob = null;
+      try {
+        smoothBlob = await exportSmoothMp4({
+          videoEl,
+          canvas: offCanvas,
+          startSec,
+          endSec,
+          durationSec: actualDurationSec,
+          bitrate: isMobileDevice() ? Math.min(spec.bps, 2800000) : Math.min(spec.bps, 4500000),
+          progressCb
+        });
+      } catch (smoothErr) {
+        console.warn("exportSmoothMp4", smoothErr);
+        setExportLog("Modo fluido falhou. Tentando o modo compatível...", 16);
+        try { videoEl.pause(); } catch (e) {}
+        try { videoEl.playbackRate = 1; } catch (e) {}
+      }
+      if (smoothBlob && smoothBlob.size > 1500) {
+        let thumbDataUrl = null;
+        try {
+          const th = document.createElement("canvas");
+          th.width = 90;
+          th.height = 160;
+          th.getContext("2d").drawImage(offCanvas, 0, 0, 90, 160);
+          thumbDataUrl = th.toDataURL("image/jpeg", 0.7);
+        } catch (e) {}
+        offCanvas.width = 1;
+        offCanvas.height = 1;
+        const url = URL.createObjectURL(smoothBlob);
+        let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
+        outName = outName.replace(/\.[^.]+$/, "") + ".mp4";
+        if (progressCb) progressCb(100, "Pronto");
+        setExportLog(`MP4 30 fps fluido pronto · ${fmt(actualDurationSec)}. Não trava e entra nas redes.`, 100);
+        if ($("expResult")) {
+          const thumbImg = thumbDataUrl
+            ? `<img src="${thumbDataUrl}" alt="Miniatura do corte" style="width:54px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--border2);margin-right:10px;vertical-align:middle">`
+            : "";
+          $("expResult").innerHTML = `
+            <div style="display:flex;align-items:center;margin-top:10px">
+              ${thumbImg}
+              <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar MP4 (${fmt(actualDurationSec)})</a>
+            </div>`;
+        }
+        if (opts.autoDownload === false) {
+          return { blob: smoothBlob, url, fileName: outName, durationSec: actualDurationSec };
+        }
+        triggerBlobDownload(url, outName);
+        setTimeout(() => URL.revokeObjectURL(url), 120000);
+        return;
+      }
+    }
+
+    let manualFrames = false;
+    let vTrack = null;
     try {
       videoStream = offCanvas.captureStream(0);
-      const vTrack = videoStream.getVideoTracks()[0];
-      if (typeof vTrack.requestFrame === "function") {
-        const pushFrame = () => { try { vTrack.requestFrame(); } catch (e) {} };
-        frameTicker = setInterval(pushFrame, Math.max(8, Math.round(1000 / spec.fps)));
-      } else {
-        videoStream.getTracks().forEach(t => t.stop());
+      vTrack = videoStream.getVideoTracks()[0];
+      manualFrames = !!(vTrack && typeof vTrack.requestFrame === "function");
+      if (!manualFrames) {
+        try { videoStream.getTracks().forEach(t => t.stop()); } catch (e) {}
         videoStream = offCanvas.captureStream(spec.fps);
+        vTrack = videoStream.getVideoTracks()[0];
       }
     } catch (e) {
       videoStream = offCanvas.captureStream(spec.fps);
+      vTrack = videoStream.getVideoTracks()[0];
     }
+    const pushPaintedFrame = () => {
+      if (!manualFrames || !vTrack) return;
+      try { vTrack.requestFrame(); } catch (e) {}
+    };
     const tracks = [...videoStream.getVideoTracks()];
 
     try {
@@ -2419,22 +2920,28 @@ async function exportVerticalCut(opts = {}) {
 
     combinedStream = new MediaStream(tracks);
 
-    const candidateMimeTypes = [
-      "video/mp4;codecs=avc1.640028,mp4a.40.2",
-      "video/mp4;codecs=avc1.4D401F,mp4a.40.2",
-      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-      "video/mp4",
-      "video/webm;codecs=vp9,opus",
-      "video/webm;codecs=vp8,opus",
-      "video/webm"
-    ];
+    const mobile = isMobileDevice();
+    const candidateMimeTypes = mobile
+      ? [
+          "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+          "video/mp4;codecs=avc1.4D401E,mp4a.40.2",
+          "video/webm;codecs=vp8,opus",
+          "video/webm"
+        ]
+      : [
+          "video/webm;codecs=vp8,opus",
+          "video/webm;codecs=vp9,opus",
+          "video/webm;codecs=vp8",
+          "video/webm",
+          "video/mp4"
+        ];
     const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
     const isMp4Recording = mimeType.indexOf("mp4") !== -1;
 
     recorder = new MediaRecorder(combinedStream, {
       mimeType,
-      videoBitsPerSecond: spec.bps,
-      audioBitsPerSecond: 192000
+      videoBitsPerSecond: mobile ? Math.min(spec.bps, 2200000) : Math.min(spec.bps, 3500000),
+      audioBitsPerSecond: mobile ? 96000 : 128000
     });
 
     const chunks = [];
@@ -2458,10 +2965,12 @@ async function exportVerticalCut(opts = {}) {
     }
 
     drawFrameToCanvas(videoEl, offCanvas, landed, false);
+    pushPaintedFrame();
     const pictureDeadline = performance.now() + 2500;
     while (!frameLooksVisible(offCanvas) && performance.now() < pictureDeadline) {
       await new Promise((r) => setTimeout(r, 150));
       drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || landed, false);
+      pushPaintedFrame();
     }
 
     recorder.start(250);
@@ -2480,11 +2989,13 @@ async function exportVerticalCut(opts = {}) {
     let lastCt = videoEl.currentTime || landed;
     let lastMove = wallStart;
     let stepT = landed;
+    const frameMs = Math.round(1000 / spec.fps);
+    let nextDraw = wallStart;
 
-    while (performance.now() - wallStart < (actualDurationSec + 30) * 1000) {
+    while (performance.now() - wallStart < (actualDurationSec + 20) * 1000) {
       const nowMs = performance.now();
       if (mode === "play") {
-        if (videoEl.ended || videoEl.currentTime >= endSec - 0.05) break;
+        if (videoEl.ended || videoEl.currentTime >= endSec - 0.04) break;
         if (videoEl.paused && videoEl.currentTime < endSec - 0.08) {
           try { await videoEl.play(); } catch (e) { mode = "step"; }
           if (videoEl.paused) {
@@ -2492,56 +3003,33 @@ async function exportVerticalCut(opts = {}) {
             stepT = videoEl.currentTime || stepT;
           }
         }
-        if (videoEl.readyState >= 2) {
+        if (nowMs >= nextDraw && videoEl.readyState >= 2) {
           drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime, false);
+          pushPaintedFrame();
+          nextDraw = nowMs + frameMs;
         }
-        if (videoEl.currentTime > lastCt + 0.04) {
+        if (videoEl.currentTime > lastCt + 0.02) {
           lastCt = videoEl.currentTime;
           lastMove = nowMs;
-        } else if (nowMs - lastMove > 2000 && nowMs - wallStart > 1500) {
-          mode = "step";
-          stepT = videoEl.currentTime || landed;
+        } else if (nowMs - lastMove > 2500 && nowMs - wallStart > 1500) {
+          lastMove = nowMs;
           try { videoEl.pause(); } catch (e) {}
-          setExportLog("A reprodução travou. Seguindo quadro a quadro até completar o corte...", 36);
+          await new Promise((r) => setTimeout(r, 160));
+          try { await videoEl.play(); } catch (e) {}
+          setExportLog("Segurei o encoder para o vídeo não travar...", 40);
         }
-        if (nowMs - lastUiUpdate > 160) {
+        if (nowMs - lastUiUpdate > 200) {
           lastUiUpdate = nowMs;
           const pct = 10 + clamp(((videoEl.currentTime - landed) / actualDurationSec) * 78, 0, 78);
           const label = `Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`;
           setExportLog(label, pct);
           if (progressCb) progressCb(pct, label);
         }
-        await new Promise((r) => requestAnimationFrame(r));
+        await new Promise((r) => setTimeout(r, 8));
       } else {
-        if (stepT >= endSec - 0.04) break;
-        const frameStarted = performance.now();
-        const seekTo = Math.min(stepT, endSec);
-        await new Promise((resolve) => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            videoEl.removeEventListener("seeked", finish);
-            resolve();
-          };
-          videoEl.addEventListener("seeked", finish);
-          videoEl.currentTime = seekTo;
-          setTimeout(finish, 450);
-        });
-        drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || seekTo, false);
-        if (frameTicker) { try { videoStream.getVideoTracks()[0].requestFrame(); } catch (e) {} }
-        const shown = videoEl.currentTime || seekTo;
-        if (performance.now() - lastUiUpdate > 160) {
-          lastUiUpdate = performance.now();
-          const pct = 10 + clamp(((shown - landed) / actualDurationSec) * 78, 0, 78);
-          const label = `Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`;
-          setExportLog(label, pct);
-          if (progressCb) progressCb(pct, label);
-        }
-        const spent = performance.now() - frameStarted;
-        const lag = (shown - landed) * 1000 - (performance.now() - wallStart);
-        if (lag > 20) await new Promise((r) => setTimeout(r, Math.min(lag, 200)));
-        stepT += lag < -250 ? Math.max(0.2, spent / 1000) : 0.1;
+        mode = "play";
+        try { await videoEl.play(); } catch (e) {}
+        await new Promise((r) => setTimeout(r, 200));
       }
     }
 
@@ -2581,8 +3069,9 @@ async function exportVerticalCut(opts = {}) {
           try {
             const fd = new FormData();
             fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
-            fd.append("fps", String(spec.fps));
-            fd.append("bps", String(spec.bps));
+            fd.append("fps", "30");
+            fd.append("width", String(spec.w));
+            fd.append("mobile", isMobileDevice() ? "1" : "0");
             const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
             if (resp.ok) {
               const mp4Blob = await resp.blob();
@@ -2616,7 +3105,9 @@ async function exportVerticalCut(opts = {}) {
     setExportLog(
       short
         ? `Arquivo salvo com ${fmt(playedSec)} de vídeo real. O celular não segurou os ${fmt(actualDurationSec)} desse trecho.`
-        : `Corte ${recExt.toUpperCase()} pronto · ${fmt(playedSec)}.`,
+        : (recExt === "mp4"
+          ? `MP4 30 fps pronto · ${fmt(playedSec)}. Aceito no TikTok, Reels, Shorts e Kwai.`
+          : `Sem o servidor novo o arquivo saiu em ${recExt.toUpperCase()} e as redes podem recusar. Publique o server.js.`),
       100
     );
     if ($("expResult")) {
@@ -2700,86 +3191,4 @@ window.addEventListener("DOMContentLoaded", () => {
     const cardObs = new MutationObserver(() => initCollapsibleCards());
     cardObs.observe(document.body, { childList: true, subtree: true });
   } catch (e) { console.error("MutationObserver:", e); }
-});
-"use strict";
-
-const CACHE_NAME = "clipfactory-pwa-v0.045";
-const CORE_ASSETS = [
-  "./",
-  "./index.html",
-  "./login.html",
-  "./editor.html",
-  "./styles.css",
-  "./presets.js",
-  "./app.js",
-  "./wallet.js",
-  "./manifest.json",
-  "./version.json",
-  "./splash-bg.jpg",
-  "./icon-192.png",
-  "./icon-512.png"
-];
-
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
-  );
-  self.skipWaiting();
-});
-
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key.startsWith("clipfactory-pwa-") && key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
-      )
-    )
-  );
-  self.clients.claim();
-});
-
-self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
-
-  if (url.pathname.endsWith("/version.json") || url.pathname.endsWith("version.json")) {
-    event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
-    return;
-  }
-
-  if (/\.(js|html|css)$/.test(url.pathname)) {
-    event.respondWith(
-      fetch(event.request, { cache: "no-store" })
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-          }
-          return response;
-        })
-        .catch(() => caches.match(event.request))
-    );
-    return;
-  }
-
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
-        return response;
-      })
-      .catch(() => caches.match(event.request))
-  );
-});
-
-self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
 });

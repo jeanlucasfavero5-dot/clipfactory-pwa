@@ -296,13 +296,13 @@ input:focus{
   </div>
 </div>
 
-<div id="appVersion">v0.043</div>
+<div id="appVersion">v0.044</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.043";
+  window.CLIPFACTORY_VERSION = "0.044";
 })();
 </script>
 <script>
@@ -324,7 +324,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
       const keys = await caches.keys();
       await Promise.all(keys.map(k => caches.delete(k)));
     }
-    const coreFiles = ["./index.html", "./login.html", "./editor.html", "./app.js", "./wallet.js", "./presets.js", "./manifest.json", "./version.json"];
+    const coreFiles = ["./index.html", "./login.html", "./editor.html", "./app.js", "./mp4-muxer.js", "./wallet.js", "./presets.js", "./manifest.json", "./version.json"];
     await Promise.all(coreFiles.map(u => fetch(`${u}?_upd=${Date.now()}`, { cache: "no-store" }).catch(() => null)));
   } catch (e) {}
 
@@ -339,7 +339,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.043";
+  const ver = window.CLIPFACTORY_VERSION || "0.044";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -348,7 +348,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script>
 "use strict";
 
-const APP_VERSION = "0.043";
+const APP_VERSION = "0.044";
 const SUPABASE_URL = "https://ipqjeacdfiomcxfuixdj.supabase.co";
 const SUPABASE_KEY = "sb_publishable_EWW84q_43YbOvMwB_Rua-A_X465PbLP";
 

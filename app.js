@@ -2655,7 +2655,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if ($("drop")) {
     // #drop é um <label for="fileInput">: o clique JÁ abre o seletor nativo.
     // Chamar .click() de novo aqui abria/fechava o seletor duas vezes e cancelava a escolha.
-    if ($("drop).tagName !== "LABEL") {
+    if ($("drop").tagName !== "LABEL") {
       $("drop").onclick = () => $("fileInput").click();
     }
     $("drop").ondragover = (e) => { e.preventDefault(); };

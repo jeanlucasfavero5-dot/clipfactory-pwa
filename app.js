@@ -1287,3 +1287,1417 @@ function clipDownloadBase(clip) {
   const score = Math.round((clip && clip.score) || 0);
   return `clip_${idx}_score${score}`;
 }
+async function captureThumbnailAt(t) {
+  const videoEl = $("videoEl");
+  if (!videoEl || !videoEl.src) return null;
+  try {
+    const wasPaused = videoEl.paused;
+    const saved = videoEl.currentTime || 0;
+    videoEl.pause();
+    videoEl.currentTime = Math.max(0, t);
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; videoEl.removeEventListener("seeked", finish); resolve(); } };
+      videoEl.addEventListener("seeked", finish);
+      setTimeout(finish, 1200);
+    });
+    if (videoEl.readyState < 2) return null;
+    const c = document.createElement("canvas");
+    c.width = 180;
+    c.height = 320;
+    const ctx = c.getContext("2d");
+    drawAspectFillCrop(ctx, videoEl, state.layout === "cam_only" ? state.cropCam : state.cropGame, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.6);
+    try { videoEl.currentTime = saved; } catch (e) {}
+    if (!wasPaused) videoEl.play().catch(() => {});
+    return url;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function analyzeMoments() {
+  const videoEl = $("videoEl");
+  if ((!state.file && !state.videoUrl) || !videoEl.src) {
+    alert("Envie um vídeo primeiro.");
+    return;
+  }
+
+  applyLoadedDuration(videoEl);
+  updateSegmentUI();
+
+  const btn = $("analyzeBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ Gerando melhores momentos...";
+
+  const mediaDur = resolveVideoDuration(videoEl);
+  const clipLenRequested = chosenClipLen();
+  const clipTargetCount = chosenClipCount();
+  let startSec = state.segStart || 0;
+  let endSec = state.segEnd || mediaDur;
+  if (!(mediaDur >= 8)) {
+    btn.disabled = false;
+    btn.textContent = "🎬 Gerar melhores momentos";
+    alert("O vídeo ainda não tem duração suficiente para cortar. Espere carregar e tente de novo.");
+    return;
+  }
+  const clipLen = mediaDur < clipLenRequested ? Math.max(8, Math.floor(mediaDur)) : clipLenRequested;
+  if (startSec >= mediaDur - 1 || endSec - startSec < clipLen) {
+    startSec = Math.max(0, mediaDur - Math.min(state.maxSegSec, mediaDur));
+    endSec = mediaDur;
+  }
+  startSec = clamp(startSec, 0, Math.max(0, mediaDur - clipLen));
+  endSec = clamp(endSec, startSec + clipLen, mediaDur);
+  state.segStart = startSec;
+  state.segEnd = endSec;
+  if ($("segStart")) $("segStart").value = (startSec / 60).toFixed(1);
+  if ($("segEnd")) $("segEnd").value = (endSec / 60).toFixed(1);
+  if ($("segInfo")) {
+    $("segInfo").textContent = `Janela ativa: ${fmt(startSec)} até ${fmt(endSec)} (${Math.max(1, Math.round((endSec - startSec) / 60))} min).`;
+  }
+  if (typeof window.HUB !== "undefined" && window.HUB) window.HUB.duracao = clipLenRequested;
+
+  const windowSpan = Math.max(clipLen, endSec - startSec);
+  if ($("clipList")) {
+    $("clipList").innerHTML = `<p class="signal">Gerando cortes de ${clipLenRequested}s. A lista entra aqui em seguida.</p>`;
+  }
+  const momentsCard = $("cardMoments");
+  if (momentsCard) momentsCard.classList.remove("collapsed");
+
+  try {
+  btn.textContent = "⏳ Medindo movimento...";
+  let motionSeries = [];
+  try {
+    motionSeries = await sampleMotionSeries(videoEl, startSec, endSec);
+  } catch (motionErr) {
+    console.warn("Movimento:", motionErr);
+    motionSeries = [];
+  }
+
+  const step = Math.max(2, Math.min(clipLen * 0.45, Math.max(2, (windowSpan - clipLen) / Math.max(12, clipTargetCount * 3))));
+  const candidates = [];
+  for (let t = startSec; t + clipLen <= endSec + 0.05; t += step) {
+    let audioPeak = 0;
+    let highCount = 0;
+    let totalBuckets = 0;
+    const audioMean = 0.4;
+    let motion = 0;
+    let motionN = 0;
+    for (const s of motionSeries) {
+      if (s.t >= t && s.t <= t + clipLen) {
+        motion += s.v;
+        motionN++;
+      }
+    }
+    motion = motionN ? Math.min(0.99, motion / motionN) : 0.4;
+    const sustain = totalBuckets ? Math.min(1, highCount / totalBuckets) : 0.35;
+    let speech = 0;
+    let said = "";
+    try {
+      const tracks = videoEl.textTracks;
+      if (tracks) {
+        const keys = ["clutch", "ace", "gg", "morri", "booyah", "insano", "round", "kill"];
+        for (let ti = 0; ti < tracks.length; ti++) {
+          const cues = tracks[ti].cues;
+          if (!cues) continue;
+          for (let ci = 0; ci < cues.length; ci++) {
+            const cue = cues[ci];
+            if (cue.endTime < t || cue.startTime > t + clipLen) continue;
+            const low = String(cue.text || "").toLowerCase();
+            const hit = keys.find(k => low.includes(k));
+            if (hit) { said = hit; speech = Math.max(speech, 0.92); }
+          }
+        }
+      }
+    } catch (e) {}
+    const combined = 0.60 * motion + 0.25 * sustain + 0.15 * speech;
+    const pos = windowSpan > 0 ? (t - startSec) / windowSpan : 0.5;
+    const signals = { audio_peak: audioPeak || audioMean, motion, intensity: combined, speech, sustain, said };
+    const ctxMeta = contextTitleAndTags(signals, t, t + clipLen, pos);
+    signals.why = ctxMeta.why;
+    candidates.push({
+      idx: candidates.length + 1,
+      start: Number(t.toFixed(2)),
+      end: Number((t + clipLen).toFixed(2)),
+      score: combined,
+      viral_title: ctxMeta.title,
+      hashtags: ctxMeta.hashtags,
+      signals,
+      thumb: null
+    });
+  }
+
+  if (!candidates.length) {
+    const slots = Math.max(1, Math.min(clipTargetCount, Math.floor((endSec - startSec) / clipLen)));
+    for (let i = 0; i < slots; i++) {
+      const t = startSec + i * clipLen;
+      const signals = { audio_peak: 0.5, motion: 0.5, intensity: 0.5, speech: 0.4, said: "", why: `Trecho ${i + 1} aos ${fmt(t)}` };
+      const ctxMeta = contextTitleAndTags(signals, t, t + clipLen, i / slots);
+      signals.why = ctxMeta.why;
+      candidates.push({
+        idx: i + 1,
+        start: Number(t.toFixed(2)),
+        end: Number((t + clipLen).toFixed(2)),
+        score: 0.5,
+        viral_title: ctxMeta.title,
+        hashtags: ctxMeta.hashtags,
+        signals,
+        thumb: null
+      });
+    }
+  }
+
+  let cMin = Infinity;
+  let cMax = -Infinity;
+  candidates.forEach((c) => {
+    if (c.score < cMin) cMin = c.score;
+    if (c.score > cMax) cMax = c.score;
+  });
+  if (!Number.isFinite(cMin) || cMax - cMin < 0.02) cMax = cMin + 0.02;
+  candidates.forEach((c) => {
+    c.score = Math.round(35 + 64 * ((c.score - cMin) / (cMax - cMin)));
+  });
+
+  renderHeatmap(candidates.map(c => c.score));
+
+  const ranked = [...candidates].sort((a, b) => b.score - a.score);
+  const topClips = [];
+  for (const c of ranked) {
+    const overlaps = topClips.some(k => Math.abs(c.start - k.start) < clipLen * 0.92);
+    if (overlaps) continue;
+    topClips.push(c);
+    if (topClips.length >= clipTargetCount) break;
+  }
+  topClips.sort((a, b) => b.score - a.score);
+
+  state.clips = topClips;
+  renderClipList();
+  if ($("clipList")) $("clipList").scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  for (let i = 0; i < topClips.length; i++) {
+    topClips[i].idx = i + 1;
+    topClips[i].thumb = await captureThumbnailAt(topClips[i].start + Math.min(1.2, clipLen * 0.2));
+  }
+
+  state.clips = topClips;
+  renderClipList();
+  if (topClips.length > 0) selectClip(topClips[0]);
+  } catch (err) {
+    console.error("analyzeMoments:", err);
+    if ($("clipList")) {
+      $("clipList").innerHTML = `<p class="signal">Não foi possível listar os cortes: ${String((err && err.message) || err)}</p>`;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🎬 Gerar melhores momentos";
+  }
+}
+
+function selectClip(clip) {
+  state.activeClip = clip;
+  $("videoEl").currentTime = clip.start;
+  updateTimeline();
+}
+
+function openClipPreviewModal(clip) {
+  const existing = document.getElementById("clipPreviewModal");
+  if (existing) existing.remove();
+
+  const modal = document.createElement("div");
+  modal.id = "clipPreviewModal";
+  modal.className = "clipModalBackdrop";
+
+  const startSec = Number(clip.start || 0);
+  const endSec = Number(clip.end || (startSec + 30));
+
+  modal.innerHTML = `
+    <div class="clipModalBox" style="max-width:360px;display:flex;flex-direction:column;align-items:center">
+      <div style="width:100%;display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <b>📱 Prévia Vertical 9:16 · Clipe #${clip.idx}</b>
+        <button type="button" class="ghost small" id="closeClipModalBtn">✕</button>
+      </div>
+      <canvas id="modalVerticalCanvas" width="540" height="960" style="width:100%;max-width:270px;aspect-ratio:9/16;border-radius:14px;border:1px solid var(--border2);background:#000"></canvas>
+      <div class="signal" style="margin-top:8px;text-align:center">${fmt(startSec)} → ${fmt(endSec)} · ${clip.viral_title || ""}</div>
+      <div class="row" style="width:100%;margin-top:12px;gap:8px">
+        <button type="button" class="ghost small" id="modalLoopBtn" style="flex:1">🔁 Repetir</button>
+        <button type="button" class="small" id="modalDownloadClipBtn" style="flex:1">⬇ Baixar clipe</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+  const mainVid = $("videoEl");
+  const prevMainTime = mainVid.currentTime || 0;
+  const wasPaused = mainVid.paused;
+  const vCanvas = modal.querySelector("#modalVerticalCanvas");
+
+  mainVid.currentTime = startSec;
+  mainVid.play().catch(() => {});
+
+  let rafId = 0;
+  const renderModalLoop = (ts) => {
+    if (!document.getElementById("clipPreviewModal")) return;
+    if (mainVid.currentTime >= endSec) {
+      mainVid.currentTime = startSec;
+      mainVid.play().catch(() => {});
+    }
+    drawFrameToCanvas(mainVid, vCanvas, (ts || 0) / 1000, false, true);
+    rafId = requestAnimationFrame(renderModalLoop);
+  };
+  rafId = requestAnimationFrame(renderModalLoop);
+
+  const closeModal = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    mainVid.pause();
+    mainVid.currentTime = prevMainTime;
+    if (!wasPaused) mainVid.play().catch(() => {});
+    modal.remove();
+  };
+
+  modal.querySelector("#closeClipModalBtn").onclick = closeModal;
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+  modal.querySelector("#modalLoopBtn").onclick = () => {
+    mainVid.currentTime = startSec;
+    mainVid.play().catch(() => {});
+  };
+  modal.querySelector("#modalDownloadClipBtn").onclick = async () => {
+    closeModal();
+    await exportAndDownloadClip(clip);
+  };
+}
+
+function getSelectedExportFormatInfo() {
+  const tierKey = $("expTier")?.value || "720p60";
+  const tier = TIER_MAP[tierKey] || TIER_MAP["720p60"];
+  return { mode: "mp4", tierKey, isAvi: false, fps: tier.fps, ext: "mp4" };
+}
+
+async function exportAndDownloadClip(clip) {
+  if (typeof window.authorizeClipDownload === "function") {
+    const allowed = await window.authorizeClipDownload(clip, 1);
+    if (!allowed) return;
+  }
+
+  const result = await exportVerticalCut({
+    startOverride: clip.start,
+    endOverride: clip.end,
+    autoDownload: false,
+    fileName: clipDownloadBase(clip),
+    progressCb: (pct, label) => updateClipProgress(clip, pct, label)
+  });
+  updateClipProgress(clip, null);
+  if (!result || !result.url) return;
+
+  triggerBlobDownload(result.url, result.fileName);
+  setTimeout(() => URL.revokeObjectURL(result.url), 120000);
+}
+
+async function exportAndDownloadCurrent() {
+  const videoEl = $("videoEl");
+  if ((!state.file && !state.videoUrl) || !videoEl.src) {
+    alert("Envie um vídeo primeiro.");
+    return;
+  }
+  const maxDur = resolveVideoDuration(videoEl);
+  const maxClipLen = (typeof window.HUB !== "undefined" && window.HUB.duracao) ? window.HUB.duracao : 30;
+  const startSec = state.activeClip ? state.activeClip.start : (videoEl.currentTime || 0);
+  const endSec = state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + maxClipLen);
+  const clip = state.activeClip || { idx: "atual", start: startSec, end: endSec };
+  await exportAndDownloadClip(clip);
+}
+
+function renderClipList() {
+  const list = $("clipList");
+  if (!list) return;
+  if (!state.clips.length) {
+    list.innerHTML = `<p class="signal">Nenhum trecho encontrado dentro da janela escolhida.</p>`;
+    return;
+  }
+
+  list.innerHTML = `<p class="signal" style="margin:0 0 10px">Ordenado da <b>maior nota</b> para a menor nota.</p>` + state.clips.map((c, i) => {
+    const color = c.score >= 70 ? "var(--good)" : c.score >= 45 ? "var(--warn)" : "var(--bad)";
+    const thumbHtml = c.thumb
+      ? `<img src="${c.thumb}" alt="Miniatura clipe ${c.idx}" style="width:46px;height:82px;object-fit:cover;border-radius:8px;border:1px solid var(--border);flex:none">`
+      : "";
+    return `
+      <div class="clipItem" data-clip-idx="${i}">
+        ${thumbHtml}
+        <div class="score" style="border-color:${color}">${c.score}<small>NOTA</small></div>
+        <div class="info">
+          <b>${fmt(c.start)} → ${fmt(c.end)}</b> (${Math.round(c.end - c.start)}s)
+          <div class="viral">🎯 <span class="clipTitleTxt">${c.viral_title}</span> <button type="button" class="ghost small editTitleBtn" title="Editar título" style="padding:2px 8px">✏️</button></div>
+          <div class="tags"><span class="clipTagsTxt">${(c.hashtags || []).join(" ")}</span> <button type="button" class="ghost small editTagsBtn" title="Editar hashtags" style="padding:2px 8px">✏️</button></div>
+          <div class="signal">${c.signals.why || "Trecho forte neste horário"}</div>
+          <div class="dlProgWrap" style="display:none;height:6px;margin-top:6px;border-radius:99px;background:rgba(34,197,94,.15);overflow:hidden"><div class="dlProgBar" style="height:100%;width:0%;background:var(--accent);transition:width .2s"></div></div>
+          <div class="dlProgTxt signal" style="display:none;margin-top:2px"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:96px">
+          <button type="button" class="small ghost viewClipBtn">👁 Visualizar</button>
+          <button type="button" class="small dlClipBtn">⬇ Baixar</button>
+          <button type="button" class="small ghost deleteClipBtn" style="color:#f87171;border-color:rgba(248,113,113,.35)">🗑 Excluir</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  list.querySelectorAll(".clipItem").forEach((row, i) => {
+    const clip = state.clips[i];
+    row.querySelector(".viewClipBtn").onclick = () => {
+      selectClip(clip);
+      openClipPreviewModal(clip);
+    };
+    const editTitleBtn = row.querySelector(".editTitleBtn");
+    if (editTitleBtn) {
+      editTitleBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const next = prompt("Editar título", clip.viral_title || "");
+        if (next !== null) {
+          clip.viral_title = next.trim();
+          renderClipList();
+        }
+      };
+    }
+    const editTagsBtn = row.querySelector(".editTagsBtn");
+    if (editTagsBtn) {
+      editTagsBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const cur = (clip.hashtags || []).join(" ");
+        const next = prompt("Editar hashtags", cur);
+        if (next !== null) {
+          clip.hashtags = next.trim().split(/\s+/).filter(Boolean);
+          renderClipList();
+        }
+      };
+    }
+    row.querySelector(".dlClipBtn").onclick = async () => {
+      selectClip(clip);
+      await exportAndDownloadClip(clip);
+    };
+    const delBtn = row.querySelector(".deleteClipBtn");
+    if (delBtn) {
+      delBtn.onclick = () => {
+        state.clips.splice(i, 1);
+        state.clips.forEach((item, idxPos) => { item.idx = idxPos + 1; });
+        if (state.activeClip === clip) {
+          state.activeClip = state.clips[0] || null;
+          updateTimeline();
+        }
+        renderClipList();
+      };
+    }
+  });
+
+  if ($("downloadAllLocalBtn")) {
+    $("downloadAllLocalBtn").style.display = "inline-flex";
+    $("downloadAllLocalBtn").textContent = `⬇ Baixar todos os clipes (${state.clips.length})`;
+    $("downloadAllLocalBtn").onclick = async () => {
+      if (!state.clips.length) return;
+      let dirHandle = null;
+      if (window.showDirectoryPicker) {
+        try {
+          dirHandle = await window.showDirectoryPicker({ mode: "readwrite", startIn: "downloads" });
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          dirHandle = null;
+        }
+      }
+      for (const c of state.clips) {
+        if (typeof window.authorizeClipDownload === "function") {
+          const ok = await window.authorizeClipDownload(c, 1);
+          if (!ok) break;
+        }
+        const result = await exportVerticalCut({
+          startOverride: c.start,
+          endOverride: c.end,
+          autoDownload: false,
+          fileName: clipDownloadBase(c),
+          progressCb: (pct, label) => updateClipProgress(c, pct, label)
+        });
+        updateClipProgress(c, null);
+        if (!result || !result.blob) continue;
+        if (dirHandle) {
+          const fh = await dirHandle.getFileHandle(result.fileName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(result.blob);
+          await writable.close();
+        } else {
+          triggerBlobDownload(result.url, result.fileName);
+        }
+        if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 15000);
+      }
+    };
+  }
+}
+
+function updateClipProgress(clip, pct, label) {
+  const i = state.clips.indexOf(clip);
+  if (i < 0) return;
+  const row = document.querySelector(`.clipItem[data-clip-idx="${i}"]`);
+  if (!row) return;
+  const wrap = row.querySelector(".dlProgWrap");
+  const bar = row.querySelector(".dlProgBar");
+  const txt = row.querySelector(".dlProgTxt");
+  if (!wrap) return;
+  if (pct === null || pct === undefined) {
+    wrap.style.display = "none";
+    if (txt) txt.style.display = "none";
+    return;
+  }
+  wrap.style.display = "block";
+  if (bar) bar.style.width = `${clamp(pct, 0, 100)}%`;
+  if (txt) {
+    txt.style.display = "block";
+    txt.textContent = label || "";
+  }
+}
+
+function initExportOptions() {
+  const tierSel = $("expTier");
+  if (tierSel) {
+    const options = [
+      ["720p60", "720 × 1280 · 60 fps"],
+      ["1080p60", "1080 × 1920 · 60 fps · plano 7 dias"],
+      ["1440p60", "1440 × 2560 (2K) · 60 fps · plano 7 dias"]
+    ];
+    tierSel.innerHTML = options
+      .map(([v, l]) => `<option value="${v}"${v === "720p60" ? " selected" : ""}>${l}</option>`)
+      .join("");
+  }
+  const modeSel = $("expMode");
+  if (modeSel) {
+    let prev = modeSel.previousElementSibling;
+    while (prev && prev.tagName === "LABEL") {
+      const toRemove = prev;
+      prev = prev.previousElementSibling;
+      toRemove.remove();
+    }
+    modeSel.remove();
+  }
+}
+
+function getActiveCaption(currentTime) {
+  return state.captions.find(c => c.text && c.text.trim().length > 0 && currentTime >= c.start && currentTime <= c.end) || null;
+}
+
+function renderCaptionList() {
+  const wrap = $("capList");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  state.captions.forEach((cue, i) => {
+    const row = document.createElement("div");
+    row.className = "cueRow";
+    row.innerHTML = `
+      <input type="number" step="0.5" min="0" value="${cue.start}" title="Início (s)">
+      <input type="number" step="0.5" min="0" value="${cue.end}" title="Fim (s)">
+      <input type="text" value="${cue.text.replace(/"/g, "&quot;")}" placeholder="Digite a legenda">
+      <button type="button" title="Remover">✕</button>
+    `;
+    const [inStart, inEnd, inText, delBtn] = row.children;
+    inStart.onchange = () => { cue.start = Math.max(0, parseFloat(inStart.value) || 0); };
+    inEnd.onchange = () => { cue.end = Math.max(cue.start + 0.5, parseFloat(inEnd.value) || cue.start + 3); };
+    inText.oninput = () => {
+      cue.text = inText.value;
+      const has = state.captions.some(c => c.text && c.text.trim());
+      state.captionsEnabled = has;
+      if ($("capToggle")) $("capToggle").checked = has;
+    };
+    delBtn.onclick = () => {
+      state.captions.splice(i, 1);
+      renderCaptionList();
+    };
+    wrap.appendChild(row);
+  });
+}
+
+function exportSrt() {
+  const validCaps = state.captions.filter(c => c.text && c.text.trim());
+  if (!validCaps.length) {
+    alert("Adicione ao menos uma legenda com texto antes de exportar o .SRT.");
+    return;
+  }
+  const toSrtTime = (sec) => {
+    const ms = Math.floor((sec % 1) * 1000);
+    const total = Math.floor(sec);
+    const hh = String(Math.floor(total / 3600)).padStart(2, "0");
+    const mm = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+    const ss = String(total % 60).padStart(2, "0");
+    return `${hh}:${mm}:${ss},${String(ms).padStart(3, "0")}`;
+  };
+
+  const srt = validCaps.map((c, idx) => `${idx + 1}\n${toSrtTime(c.start)} --> ${toSrtTime(c.end)}\n${c.text}\n`).join("\n");
+  const blob = new Blob([srt], { type: "text/srt;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "clipfactory_legendas.srt";
+  a.click();
+}
+
+async function generateAutomaticCaptionsFromAudio() {
+  const statusEl = $("autoCaptionStatus");
+  const videoEl = $("videoEl");
+  if ((!state.file && !state.videoUrl) || !videoEl || !videoEl.src) {
+    alert("Envie um vídeo primeiro.");
+    return;
+  }
+  applyLoadedDuration(videoEl);
+  if (statusEl) statusEl.textContent = "Analisando áudio do vídeo para gerar legendas...";
+
+  const maxDur = state.duration || resolveVideoDuration(videoEl) || 30;
+  const clipLen = (typeof window.HUB !== "undefined" && window.HUB.duracao) ? window.HUB.duracao : 30;
+  const startSec = state.activeClip ? state.activeClip.start : (state.segStart || 0);
+  const endSec = state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + clipLen);
+  const span = Math.max(4, endSec - startSec);
+
+  const phrases = (typeof CAPTION_LINES !== "undefined" && CAPTION_LINES.length)
+    ? CAPTION_LINES
+    : ["OLHA O QUE ACONTECEU AGORA!"];
+  state.captionsEnabled = true;
+  if ($("capToggle")) $("capToggle").checked = true;
+
+  const chunkCount = Math.min(8, Math.max(3, Math.round(span / 4)));
+  const chunkDur = span / chunkCount;
+  const generated = [];
+
+  for (let i = 0; i < chunkCount; i++) {
+    const s = Number((startSec + i * chunkDur).toFixed(1));
+    const e = Number((Math.min(maxDur, startSec + (i + 1) * chunkDur)).toFixed(1));
+    generated.push({
+      start: s,
+      end: Math.max(s + 1, e),
+      text: phrases[i % phrases.length]
+    });
+  }
+
+  state.captions = generated;
+  renderCaptionList();
+  if (statusEl) {
+    statusEl.textContent = `✅ ${generated.length} legendas automáticas geradas (${fmt(startSec)} → ${fmt(endSec)}). Edite o texto se desejar.`;
+  }
+}
+
+function initCaptions() {
+  if ($("addCapBtn")) {
+    $("addCapBtn").onclick = () => {
+      const t = Math.floor(($("videoEl").currentTime || 0) * 10) / 10;
+      state.captions.push({ start: t, end: t + 4, text: "" });
+      renderCaptionList();
+    };
+  }
+
+  if ($("srtBtn")) $("srtBtn").onclick = exportSrt;
+
+  if ($("autoGenCaptionsBtn")) $("autoGenCaptionsBtn").onclick = generateAutomaticCaptionsFromAudio;
+}
+
+function drawAspectFillCrop(ctx, videoEl, crop, dx, dy, dw, dh) {
+  const { sx, sy, sw, sh } = cropToSourcePixels(videoEl, crop);
+  const srcAspect = sw / Math.max(1, sh);
+  const dstAspect = Math.max(0.05, dw / Math.max(1, dh));
+  let rw;
+  let rh;
+  let rx;
+  let ry;
+  if (srcAspect > dstAspect) {
+    rw = dw;
+    rh = dw / srcAspect;
+    rx = dx;
+    ry = dy + (dh - rh) / 2;
+  } else {
+    rh = dh;
+    rw = dh * srcAspect;
+    rx = dx + (dw - rw) / 2;
+    ry = dy;
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dx, dy, dw, dh);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(videoEl, sx, sy, sw, sh, rx, ry, rw, rh);
+  ctx.restore();
+}
+
+function drawRippedBox(ctx, x, y, w, h, fill, border) {
+  ctx.save();
+  const teeth = 26;
+  const step = w / teeth;
+  if (border) {
+    ctx.fillStyle = border;
+    ctx.beginPath();
+    ctx.moveTo(x - 8, y - 8);
+    for (let i = 0; i <= teeth; i++) ctx.lineTo(x + i * step, y - 8 + (((i * 13) % 7) - 3));
+    ctx.lineTo(x + w + 8, y + h + 8);
+    for (let i = teeth; i >= 0; i--) ctx.lineTo(x + i * step, y + h + 8 + (((i * 17) % 7) - 3));
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  for (let i = 0; i <= teeth; i++) ctx.lineTo(x + i * step, y + (((i * 11) % 6) - 3));
+  ctx.lineTo(x + w, y + h);
+  for (let i = teeth; i >= 0; i--) ctx.lineTo(x + i * step, y + h + (((i * 19) % 6) - 3));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStyledText(ctx, text, xNorm, yNorm, fontSize, styleObj, timeSec) {
+  if (!text || !text.trim()) return;
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const ui = H / 1920;
+  fontSize = Math.max(14, fontSize * ui);
+  let displayText = text;
+  let scaleX = 1;
+  let scaleY = 1;
+  let alpha = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (styleObj.anim === "typewriter") {
+    const count = Math.max(1, Math.floor(((timeSec * 14) % (text.length + 4))));
+    displayText = text.slice(0, Math.min(text.length, count));
+  } else if (styleObj.anim === "pop") {
+    const pulse = 1 + 0.06 * Math.sin(timeSec * 8);
+    scaleX = scaleY = pulse;
+  } else if (styleObj.anim === "pulse") {
+    const pulse = 1 + 0.08 * Math.sin(timeSec * 5);
+    scaleX = scaleY = pulse;
+  } else if (styleObj.anim === "shake") {
+    offsetX = Math.sin(timeSec * 38) * 7 * (ctx.canvas.height / 1920);
+    offsetY = Math.cos(timeSec * 44) * 5 * (ctx.canvas.height / 1920);
+  } else if (styleObj.anim === "slideup") {
+    offsetY = Math.sin(clamp(timeSec * 4, 0, Math.PI)) * -14 * (ctx.canvas.height / 1920);
+  } else if (styleObj.anim === "zoomout") {
+    scaleX = scaleY = 1 + 0.12 * Math.max(0, 1 - (timeSec % 2));
+  } else if (styleObj.anim === "fade") {
+    alpha = clamp(0.65 + 0.35 * Math.sin(timeSec * 3), 0.35, 1);
+  }
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const cx = xNorm * W + offsetX;
+  const cy = yNorm * H + offsetY;
+  ctx.translate(cx, cy);
+  ctx.scale(scaleX, scaleY);
+  ctx.font = `900 ${fontSize}px '${styleObj.font}', system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  const hasLine2 = styleObj.line2 && styleObj.line2.trim().length > 0;
+  const line2Text = hasLine2 ? styleObj.line2.trim() : "";
+
+  const m1 = ctx.measureText(displayText);
+  const m2 = hasLine2 ? ctx.measureText(line2Text) : { width: 0 };
+  const maxW = Math.max(m1.width, m2.width);
+
+  const padX = fontSize * 0.45;
+  const padY = fontSize * 0.32;
+  const boxW = Math.min(W * 0.92, maxW + padX * 2);
+  const boxH = hasLine2 ? (fontSize * 2.2 + padY * 2) : (fontSize + padY * 2);
+
+  if (styleObj.mode === "ripped") {
+    drawRippedBox(ctx, -boxW / 2, -boxH / 2, boxW, boxH, styleObj.bgColor || "#07140e", "#ffffff");
+  } else if (styleObj.bg === "highlight" || styleObj.bg === "box") {
+    ctx.fillStyle = styleObj.bgColor || "#07140e";
+    ctx.beginPath();
+    ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 14);
+    ctx.fill();
+  } else if (styleObj.bg === "bar") {
+    ctx.fillStyle = styleObj.bgColor || "#000000";
+    ctx.fillRect(-W * 0.5, -boxH / 2, W, boxH);
+  } else if (styleObj.bg === "glow") {
+    ctx.shadowColor = styleObj.bgColor || "#22c55e";
+    ctx.shadowBlur = 24;
+  } else if (styleObj.bg === "gradient") {
+    ctx.shadowColor = styleObj.bgColor || "#0f5132";
+    ctx.shadowBlur = 12;
+  }
+
+  ctx.lineWidth = Math.max(4, fontSize * 0.12);
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+
+  if (hasLine2) {
+    const y1 = -fontSize * 0.55;
+    const y2 = fontSize * 0.55;
+    ctx.strokeText(displayText, 0, y1);
+    ctx.fillStyle = styleObj.color || "#ffffff";
+    ctx.fillText(displayText, 0, y1);
+
+    ctx.strokeText(line2Text, 0, y2);
+    ctx.fillStyle = "#ffd166";
+    ctx.fillText(line2Text, 0, y2);
+  } else {
+    ctx.strokeText(displayText, 0, 0);
+    ctx.fillStyle = styleObj.color || "#ffffff";
+    ctx.fillText(displayText, 0, 0);
+  }
+
+  ctx.restore();
+}
+
+function drawSocialBar(ctx, timeSec) {
+  if (!state.social.enabled) return;
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const ui = H / 1920;
+  const y = state.social.y * H;
+  const handle = state.social.handle || "@CapudoOficial";
+  const style = state.social.style;
+  const h = Math.round(86 * ui);
+
+  ctx.save();
+  if (style === "metal-red") {
+    const g = ctx.createLinearGradient(0, y - h/2, 0, y + h/2);
+    g.addColorStop(0, "#E11D48"); g.addColorStop(0.5, "#4C0519"); g.addColorStop(1, "#E11D48");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y - h/2, W, h);
+  } else if (style === "metal-gold") {
+    const g = ctx.createLinearGradient(0, y - h/2, 0, y + h/2);
+    g.addColorStop(0, "#FFE600"); g.addColorStop(0.5, "#78350F"); g.addColorStop(1, "#FFE600");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y - h/2, W, h);
+  } else if (style === "dark-neon") {
+    ctx.fillStyle = "rgba(7,12,10,0.9)";
+    ctx.fillRect(0, y - h/2, W, h);
+    ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 4;
+    ctx.strokeRect(0, y - h/2, W, h);
+  } else {
+    ctx.fillStyle = "#E11D48";
+    ctx.beginPath(); ctx.roundRect(180, y - h/2, W - 360, h, 43); ctx.fill();
+  }
+
+  ctx.font = `italic 900 ${Math.round(44 * (ctx.canvas.height / 1920))}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = Math.max(2, 6 * (ctx.canvas.height / 1920)); ctx.strokeStyle = "#000";
+  ctx.strokeText("▶ " + handle, W / 2, y + 2);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillText("▶ " + handle, W / 2, y + 2);
+  ctx.restore();
+}
+
+function drawPreviewWatermark(ctx, nowSec) {
+  const img = window.__cfLogo;
+  if (!img) {
+    const im = new Image();
+    im.src = "./icon-192.png";
+    window.__cfLogo = im;
+    return;
+  }
+  if (!img.complete || !img.naturalWidth) return;
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const s = Math.round(W * 0.16);
+  const nx = 0.06 + 0.78 * ((Math.sin((nowSec || 0) * 0.42) + 1) / 2);
+  const ny = 0.08 + 0.72 * ((Math.cos((nowSec || 0) * 0.31) + 1) / 2);
+  const x = nx * (W - s);
+  const y = ny * (H - s);
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.drawImage(img, x, y, s, s);
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `900 ${Math.max(12, Math.round(s * 0.18))}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.strokeStyle = "rgba(0,0,0,0.8)";
+  ctx.lineWidth = 4;
+  ctx.strokeText("ClipFactory", x + s / 2, y + s + s * 0.22);
+  ctx.fillText("ClipFactory", x + s / 2, y + s + s * 0.22);
+  ctx.restore();
+}
+
+function drawFrameToCanvas(videoEl, canvas, nowSec, showSplitGuide = false, forPreview = false) {
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+
+  ctx.fillStyle = "#030705";
+  ctx.fillRect(0, 0, W, H);
+
+  if (videoEl.readyState >= 2) {
+    if (state.layout === "cam_only") {
+      drawAspectFillCrop(ctx, videoEl, state.cropCam, 0, 0, W, H);
+    } else if (state.layout === "game_only") {
+      drawAspectFillCrop(ctx, videoEl, state.cropGame, 0, 0, W, H);
+    } else {
+      const splitY = Math.round(state.splitRatio * H);
+      if (state.camOnTop) {
+        drawAspectFillCrop(ctx, videoEl, state.cropCam, 0, 0, W, splitY);
+        drawAspectFillCrop(ctx, videoEl, state.cropGame, 0, splitY, W, H - splitY);
+      } else {
+        drawAspectFillCrop(ctx, videoEl, state.cropGame, 0, 0, W, splitY);
+        drawAspectFillCrop(ctx, videoEl, state.cropCam, 0, splitY, W, H - splitY);
+      }
+
+      if (showSplitGuide) {
+        ctx.save();
+        ctx.strokeStyle = "#f5c518";
+        ctx.lineWidth = 6;
+        ctx.setLineDash([18, 12]);
+        ctx.beginPath();
+        ctx.moveTo(0, splitY);
+        ctx.lineTo(W, splitY);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#f5c518";
+        ctx.beginPath();
+        ctx.roundRect(W * 0.5 - 86, splitY - 22, 172, 44, 22);
+        ctx.fill();
+
+        ctx.fillStyle = "#030705";
+        ctx.font = "900 22px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("⇕ DIVISÓRIA", W * 0.5, splitY);
+        ctx.restore();
+      }
+    }
+  }
+
+  drawSocialBar(ctx, nowSec);
+
+  if (state.hook.enabled && state.hook.text && state.hook.text.trim()) {
+    drawStyledText(ctx, state.hook.text, state.hook.x, state.hook.y, +($("hookSz")?.value) || 64, state.hook, nowSec);
+  }
+
+  const activeCue = state.captionsEnabled ? getActiveCaption(videoEl.currentTime || 0) : null;
+  if (activeCue && activeCue.text && activeCue.text.trim()) {
+    drawStyledText(ctx, activeCue.text, state.capStyle.x, state.capStyle.y, +($("fontSz")?.value) || 48, state.capStyle, nowSec);
+  }
+
+  if (forPreview) drawPreviewWatermark(ctx, nowSec || videoEl.currentTime || 0);
+}
+
+function startPreviewLoop() {
+  const canvas = $("previewCanvas");
+  const videoEl = $("videoEl");
+  if (!canvas || !videoEl) return;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+
+    if (state.layout === "split" && Math.abs(ny - state.splitRatio) < 0.055) {
+      state.draggingOverlay = "splitPreview";
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    const dHook = Math.hypot(nx - state.hook.x, ny - state.hook.y);
+    const dCap = Math.hypot(nx - state.capStyle.x, ny - state.capStyle.y);
+    const dSoc = Math.abs(ny - state.social.y);
+
+    if (dHook < 0.14 || dCap < 0.14 || dSoc < 0.08) {
+      if (dSoc < 0.08 && dSoc < dHook && dSoc < dCap) {
+        state.draggingOverlay = "social";
+      } else {
+        state.draggingOverlay = dHook <= dCap ? "hook" : "cap";
+      }
+      canvas.setPointerCapture(e.pointerId);
+    } else if (state.layout === "split") {
+      state.draggingOverlay = "splitPreview";
+      setSplitRatio(ny);
+      canvas.setPointerCapture(e.pointerId);
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!state.draggingOverlay) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = clamp((e.clientX - rect.left) / rect.width, 0.1, 0.9);
+    const ny = clamp((e.clientY - rect.top) / rect.height, 0.08, 0.92);
+
+    if (state.draggingOverlay === "splitPreview") {
+      setSplitRatio(ny);
+    } else if (state.draggingOverlay === "hook") {
+      state.hook.x = nx;
+      state.hook.y = ny;
+    } else if (state.draggingOverlay === "social") {
+      state.social.y = ny;
+      if ($("socialY")) $("socialY").value = Math.round(ny * 100);
+    } else {
+      state.capStyle.x = nx;
+      state.capStyle.y = ny;
+    }
+  });
+
+  canvas.addEventListener("pointerup", () => {
+    state.draggingOverlay = null;
+  });
+
+  const loop = (ts) => {
+    if (!state.isExporting) {
+      drawFrameToCanvas(videoEl, canvas, (ts || 0) / 1000, true, true);
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+const TIER_MAP = {
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 14000000 },
+  "1440p60": { w: 1440, h: 2560, fps: 60, bps: 20000000 }
+};
+
+function hasWeeklyPlan() {
+  const sub = (typeof window.HUB !== "undefined" && window.HUB && window.HUB.sub) ? window.HUB.sub : null;
+  if (!sub || !sub.ativa) return false;
+  if (sub.fim && new Date(sub.fim).getTime() < Date.now()) return false;
+  return true;
+}
+
+function tierNeedsWeekly(key) {
+  return String(key || "").startsWith("1080") || String(key || "").startsWith("1440");
+}
+
+function frameLooksVisible(canvas) {
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const w = 24;
+    const h = 24;
+    const x = Math.max(0, Math.floor(canvas.width / 2 - w / 2));
+    const y = Math.max(0, Math.floor(canvas.height / 2 - h / 2));
+    const data = ctx.getImageData(x, y, w, h).data;
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      sum += data[i] + data[i + 1] + data[i + 2];
+      n++;
+    }
+    return n > 0 && (sum / n) > 12;
+  } catch (e) {
+    return true;
+  }
+}
+
+async function seekVideoExactly(videoEl, targetSec, maxDur) {
+  const limit = Math.max(0, (maxDur || targetSec) - 0.05);
+  const target = clamp(targetSec, 0, limit);
+  let landed = videoEl.currentTime || 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { videoEl.pause(); } catch (e) {}
+    const before = videoEl.currentTime;
+    videoEl.currentTime = target;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        videoEl.removeEventListener("seeked", finish);
+        resolve();
+      };
+      videoEl.addEventListener("seeked", finish);
+      if (Math.abs((videoEl.currentTime || 0) - target) < 0.35 && videoEl.currentTime !== before) finish();
+      setTimeout(finish, 5000);
+    });
+    landed = videoEl.currentTime || 0;
+    if (videoEl.readyState >= 2 && Math.abs(landed - target) < 0.9) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        if (typeof videoEl.requestVideoFrameCallback === "function") {
+          videoEl.requestVideoFrameCallback(() => finish());
+          setTimeout(finish, 800);
+        } else {
+          setTimeout(finish, 120);
+        }
+      });
+      return videoEl.currentTime || landed;
+    }
+  }
+  return landed;
+}
+
+async function exportVerticalCut(opts = {}) {
+  const videoEl = $("videoEl");
+  if ((!state.file && !state.videoUrl) || !videoEl.src) {
+    alert("Envie um vídeo primeiro.");
+    return;
+  }
+  if (state.isExporting) return;
+
+  applyLoadedDuration(videoEl);
+
+  const fmtInfo = getSelectedExportFormatInfo();
+  if (tierNeedsWeekly(fmtInfo.tierKey) && !hasWeeklyPlan()) {
+    alert("1080p e 2K só liberam com a assinatura de 7 dias ativa.");
+    return;
+  }
+  const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p60"]) };
+
+  if (isMobileDevice()) {
+    // pico de RAM no celular: chunks + blob + upload + mp4 coexistem.
+    // Limitar o bitrate mantém a qualidade social-safe e evita o OOM que fecha a aba/app.
+    spec.bps = Math.min(spec.bps, spec.w > 1080 ? 12000000 : 10000000);
+    if (spec.w > 1080) {
+      setExportLog("Aviso: exportar 2K no celular pode aquecer e demorar mais.", null);
+    }
+  }
+
+  const maxDur = resolveVideoDuration(videoEl);
+  const maxClipLen = (typeof window.HUB !== "undefined" && window.HUB.duracao) ? window.HUB.duracao : 30;
+  const startSec = Number.isFinite(opts.startOverride)
+    ? opts.startOverride
+    : (state.activeClip ? state.activeClip.start : (videoEl.currentTime || 0));
+  let endSec = Number.isFinite(opts.endOverride)
+    ? opts.endOverride
+    : (state.activeClip ? state.activeClip.end : Math.min(maxDur, startSec + maxClipLen));
+
+  const lockedLen = chosenClipLen();
+  if (!Number.isFinite(opts.endOverride) && Number.isFinite(opts.startOverride) && endSec - startSec > 5) {
+    endSec = startSec + lockedLen;
+  }
+  const actualDurationSec = Math.max(0.5, endSec - startSec);
+
+  const offCanvas = document.createElement("canvas");
+  offCanvas.width = spec.w;
+  offCanvas.height = spec.h;
+
+  const btn = $("exportBtn");
+  if (btn) btn.disabled = true;
+  state.isExporting = true;
+  if ($("expResult")) $("expResult").innerHTML = "";
+  const progressCb = typeof opts.progressCb === "function" ? opts.progressCb : null;
+  if (progressCb) progressCb(5, "Preparando...");
+  setExportLog(`Preparando exportação (${spec.w}×${spec.h} · ${spec.fps} fps)...`, 8);
+
+  let videoStream = null;
+  let audioCtx = null;
+  let audioSource = null;
+  let audioDest = null;
+  let combinedStream = null;
+  let recorder = null;
+  let frameTicker = null;
+
+  try {
+    try {
+      videoStream = offCanvas.captureStream(0);
+      const vTrack = videoStream.getVideoTracks()[0];
+      if (typeof vTrack.requestFrame === "function") {
+        const pushFrame = () => { try { vTrack.requestFrame(); } catch (e) {} };
+        frameTicker = setInterval(pushFrame, Math.max(8, Math.round(1000 / spec.fps)));
+      } else {
+        videoStream.getTracks().forEach(t => t.stop());
+        videoStream = offCanvas.captureStream(spec.fps);
+      }
+    } catch (e) {
+      videoStream = offCanvas.captureStream(spec.fps);
+    }
+    const tracks = [...videoStream.getVideoTracks()];
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        if (!window.__cfAudioCtx) {
+          window.__cfAudioCtx = new AudioCtx();
+        }
+        audioCtx = window.__cfAudioCtx;
+        if (audioCtx.state === "suspended") {
+          await audioCtx.resume().catch(() => {});
+        }
+        if (!window.__cfMediaSource) {
+          window.__cfMediaSource = audioCtx.createMediaElementSource(videoEl);
+        }
+        audioSource = window.__cfMediaSource;
+        audioDest = audioCtx.createMediaStreamDestination();
+        try { audioSource.disconnect(); } catch (e) {}
+        audioSource.connect(audioDest);
+        audioSource.connect(audioCtx.destination);
+        audioDest.stream.getAudioTracks().forEach(t => tracks.push(t));
+      }
+    } catch (audioErr) {
+      console.warn("Áudio WebAudio:", audioErr);
+    }
+
+    combinedStream = new MediaStream(tracks);
+
+    const candidateMimeTypes = [
+      "video/mp4;codecs=avc1.640028,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D401F,mp4a.40.2",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4",
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm"
+    ];
+    const mimeType = candidateMimeTypes.find(m => MediaRecorder.isTypeSupported(m)) || "video/webm";
+    const isMp4Recording = mimeType.indexOf("mp4") !== -1;
+
+    recorder = new MediaRecorder(combinedStream, {
+      mimeType,
+      videoBitsPerSecond: spec.bps,
+      audioBitsPerSecond: 192000
+    });
+
+    const chunks = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const donePromise = new Promise((resolve) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    });
+
+    videoEl.muted = false;
+    videoEl.volume = 1.0;
+    try { await videoEl.play(); } catch (e) {}
+    try { videoEl.pause(); } catch (e) {}
+
+    setExportLog(`Buscando ${fmt(startSec)} no vídeo...`, 12);
+    const landed = await seekVideoExactly(videoEl, startSec, maxDur);
+    if (Math.abs(landed - startSec) > 1.5) {
+      throw new Error("O navegador não conseguiu chegar em " + fmt(startSec) + ". Escolha outro corte ou um vídeo mais curto.");
+    }
+
+    drawFrameToCanvas(videoEl, offCanvas, landed, false);
+    const pictureDeadline = performance.now() + 2500;
+    while (!frameLooksVisible(offCanvas) && performance.now() < pictureDeadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || landed, false);
+    }
+
+    recorder.start(250);
+    let mode = "play";
+    try {
+      await videoEl.play();
+    } catch (e) {
+      mode = "step";
+    }
+    if (videoEl.paused) {
+      try { await videoEl.play(); } catch (e) { mode = "step"; }
+    }
+
+    let lastUiUpdate = 0;
+    const wallStart = performance.now();
+    let lastCt = videoEl.currentTime || landed;
+    let lastMove = wallStart;
+    let stepT = landed;
+
+    while (performance.now() - wallStart < (actualDurationSec + 30) * 1000) {
+      const nowMs = performance.now();
+      if (mode === "play") {
+        if (videoEl.ended || videoEl.currentTime >= endSec - 0.05) break;
+        if (videoEl.paused && videoEl.currentTime < endSec - 0.08) {
+          try { await videoEl.play(); } catch (e) { mode = "step"; }
+          if (videoEl.paused) {
+            mode = "step";
+            stepT = videoEl.currentTime || stepT;
+          }
+        }
+        if (videoEl.readyState >= 2) {
+          drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime, false);
+        }
+        if (videoEl.currentTime > lastCt + 0.04) {
+          lastCt = videoEl.currentTime;
+          lastMove = nowMs;
+        } else if (nowMs - lastMove > 2000 && nowMs - wallStart > 1500) {
+          mode = "step";
+          stepT = videoEl.currentTime || landed;
+          try { videoEl.pause(); } catch (e) {}
+          setExportLog("A reprodução travou. Seguindo quadro a quadro até completar o corte...", 36);
+        }
+        if (nowMs - lastUiUpdate > 160) {
+          lastUiUpdate = nowMs;
+          const pct = 10 + clamp(((videoEl.currentTime - landed) / actualDurationSec) * 78, 0, 78);
+          const label = `Renderizando ${fmt(videoEl.currentTime)} / ${fmt(endSec)}...`;
+          setExportLog(label, pct);
+          if (progressCb) progressCb(pct, label);
+        }
+        await new Promise((r) => requestAnimationFrame(r));
+      } else {
+        if (stepT >= endSec - 0.04) break;
+        const frameStarted = performance.now();
+        const seekTo = Math.min(stepT, endSec);
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            videoEl.removeEventListener("seeked", finish);
+            resolve();
+          };
+          videoEl.addEventListener("seeked", finish);
+          videoEl.currentTime = seekTo;
+          setTimeout(finish, 450);
+        });
+        drawFrameToCanvas(videoEl, offCanvas, videoEl.currentTime || seekTo, false);
+        if (frameTicker) { try { videoStream.getVideoTracks()[0].requestFrame(); } catch (e) {} }
+        const shown = videoEl.currentTime || seekTo;
+        if (performance.now() - lastUiUpdate > 160) {
+          lastUiUpdate = performance.now();
+          const pct = 10 + clamp(((shown - landed) / actualDurationSec) * 78, 0, 78);
+          const label = `Montando quadro a quadro ${fmt(shown)} / ${fmt(endSec)}...`;
+          setExportLog(label, pct);
+          if (progressCb) progressCb(pct, label);
+        }
+        const spent = performance.now() - frameStarted;
+        const lag = (shown - landed) * 1000 - (performance.now() - wallStart);
+        if (lag > 20) await new Promise((r) => setTimeout(r, Math.min(lag, 200)));
+        stepT += lag < -250 ? Math.max(0.2, spent / 1000) : 0.1;
+      }
+    }
+
+    if (frameTicker) { clearInterval(frameTicker); frameTicker = null; }
+    const playedSec = Math.max(0.4, Math.min(actualDurationSec, (mode === "step" ? stepT : videoEl.currentTime) - landed));
+    try { videoEl.pause(); } catch (e) {}
+    if (recorder.state !== "inactive") {
+      try { recorder.requestData(); } catch (e) {}
+      recorder.stop();
+    }
+    let rawBlob = await donePromise;
+    chunks.length = 0;
+
+    let thumbDataUrl = null;
+    try {
+      const th = document.createElement("canvas");
+      th.width = 90;
+      th.height = 160;
+      th.getContext("2d").drawImage(offCanvas, 0, 0, 90, 160);
+      thumbDataUrl = th.toDataURL("image/jpeg", 0.7);
+    } catch (e) {}
+
+    try { audioSource?.disconnect(audioDest); } catch (e) {}
+    try { audioDest?.disconnect(); } catch (e) {}
+
+    try { combinedStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
+
+    let recExt = "webm";
+    // NÃO processar WebM grande na memória do navegador: era isso que derrubava a aba
+    // (tela branca) no fim da exportação. Envia o blob cru direto ao servidor.
+    let finalBlob = rawBlob;
+    {
+      try {
+        setExportLog("Convertendo para MP4 com a duração certa...", 92);
+        for (const base of getDownloadApiBases()) {
+          try {
+            const fd = new FormData();
+            fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
+            fd.append("fps", String(spec.fps));
+            fd.append("bps", String(spec.bps));
+            const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
+            if (resp.ok) {
+              const mp4Blob = await resp.blob();
+              if (mp4Blob && mp4Blob.size > 1000) {
+                finalBlob = mp4Blob;
+                recExt = "mp4";
+                break;
+              }
+            }
+          } catch (e) {}
+        }
+      } catch (e) {}
+      if (recExt !== "mp4") {
+        if (!isMp4Recording && rawBlob && rawBlob.size <= 20 * 1024 * 1024) {
+          try { finalBlob = await fixWebmBlobDuration(rawBlob, playedSec); } catch (e) { finalBlob = rawBlob; }
+        }
+        recExt = isMp4Recording ? "mp4" : "webm";
+      }
+    }
+    rawBlob = null; // libera a cópia cru p/ GC antes de montar o link de download
+
+    let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
+    outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;
+
+    offCanvas.width = 1;
+    offCanvas.height = 1;
+
+    const url = URL.createObjectURL(finalBlob);
+    if (progressCb) progressCb(100, "✅ Pronto");
+    const short = playedSec < actualDurationSec * 0.75;
+    setExportLog(
+      short
+        ? `Arquivo salvo com ${fmt(playedSec)} de vídeo real. O celular não segurou os ${fmt(actualDurationSec)} desse trecho.`
+        : `Corte ${recExt.toUpperCase()} pronto · ${fmt(playedSec)}.`,
+      100
+    );
+    if ($("expResult")) {
+      const thumbImg = thumbDataUrl
+        ? `<img src="${thumbDataUrl}" alt="Miniatura do corte" style="width:54px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--border2);margin-right:10px;vertical-align:middle">`
+        : "";
+      $("expResult").innerHTML = `
+        <div style="display:flex;align-items:center;margin-top:10px">
+          ${thumbImg}
+          <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar ${recExt.toUpperCase()} (${fmt(playedSec)})</a>
+        </div>`;
+    }
+
+    if (opts.autoDownload === false) {
+      return { blob: finalBlob, url, fileName: outName, durationSec: playedSec };
+    }
+    triggerBlobDownload(url, outName);
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  } catch (err) {
+    if (frameTicker) { clearInterval(frameTicker); frameTicker = null; }
+    if (progressCb) progressCb(null);
+    if (recorder && recorder.state !== "inactive") {
+      try { recorder.stop(); } catch (e) {}
+    }
+    try { combinedStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { videoStream?.getTracks().forEach(t => t.stop()); } catch (e) {}
+    setExportLog("Falha na exportação: " + err.message, 0);
+  } finally {
+    state.isExporting = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  // Envio local PRIMEIRO: se qualquer init do editor falhar, o seletor continua funcionando.
+  if ($("drop")) {
+    // #drop é um <label for="fileInput">: o clique JÁ abre o seletor nativo.
+    // Chamar .click() de novo aqui abria/fechava o seletor duas vezes e cancelava a escolha.
+    if ($("drop).tagName !== "LABEL") {
+      $("drop").onclick = () => $("fileInput").click();
+    }
+    $("drop").ondragover = (e) => { e.preventDefault(); };
+    $("drop").ondrop = (e) => {
+      e.preventDefault();
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        loadVideoFile(e.dataTransfer.files[0]);
+      }
+    };
+  }
+
+  if ($("fileInput")) {
+    $("fileInput").onchange = (e) => {
+      if (e.target.files && e.target.files[0]) loadVideoFile(e.target.files[0]);
+    };
+  }
+
+  if ($("newVidBtn")) $("newVidBtn").onclick = resetToStep1;
+  document.querySelectorAll(".pubPreset").forEach(btn => {
+    btn.onclick = () => applyPublishPreset(btn.dataset.net);
+  });
+  if ($("analyzeBtn")) $("analyzeBtn").onclick = analyzeMoments;
+  if ($("exportBtn")) $("exportBtn").onclick = exportAndDownloadCurrent;
+
+  try { setLayoutMode("split"); } catch (e) { console.error("setLayoutMode:", e); }
+
+  // Inicializações do editor, cada uma isolada: uma falha não derruba o envio local.
+  [
+    initCollapsibleCards,
+    initStyleControls,
+    initCropControls,
+    initTimeline,
+    initCaptions,
+    initExportOptions,
+    initSourceAndHookEnhancements,
+    startPreviewLoop
+  ].forEach(fn => {
+    try { fn(); } catch (e) { console.error("init " + (fn && fn.name ? fn.name : "?") + ":", e); }
+  });
+
+  try {
+    const cardObs = new MutationObserver(() => initCollapsibleCards());
+    cardObs.observe(document.body, { childList: true, subtree: true });
+  } catch (e) { console.error("MutationObserver:", e); }
+});

@@ -497,9 +497,54 @@ function runFfmpeg(args) {
 
 app.post("/api/remux-mp4", upload.single("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ ok: false, error: "Arquivo ausente" });
+  const format = String(req.body.format || "mp4").toLowerCase();
   const inPath = path.join(os.tmpdir(), `cf-in-${Date.now()}.bin`);
-  const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
   fs.writeFileSync(inPath, req.file.buffer);
+
+  if (format === "mkv" || format === "mov" || format === "webm") {
+    const outExt = format === "mov" ? "mov" : format;
+    const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.${outExt}`);
+    const mime = format === "mov" ? "video/quicktime" : format === "mkv" ? "video/x-matroska" : "video/webm";
+    let args;
+    if (format === "mkv") {
+      args = ["-y", "-i", inPath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-f", "matroska", outPath];
+    } else if (format === "mov") {
+      args = ["-y", "-i", inPath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-brand", "qt", "-movflags", "+faststart", "-f", "mov", outPath];
+    } else {
+      args = [
+        "-y", "-i", inPath, "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1",
+        "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-ac", "2",
+        outPath
+      ];
+    }
+    let ok = await runFfmpeg(args);
+    if (!ok && format === "webm") {
+      try { fs.unlinkSync(outPath); } catch (_) {}
+      ok = await runFfmpeg([
+        "-y", "-i", inPath, "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libvpx", "-b:v", "2M", "-deadline", "realtime", "-cpu-used", "5",
+        "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:a", "libvorbis", "-q:a", "4",
+        outPath
+      ]);
+    }
+    try { fs.unlinkSync(inPath); } catch (_) {}
+    if (!ok || !fs.existsSync(outPath)) {
+      try { fs.unlinkSync(outPath); } catch (_) {}
+      if (!res.headersSent) res.status(500).json({ ok: false, error: "Falha ao gerar " + format.toUpperCase() });
+      return;
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Disposition", `attachment; filename="clipfactory.${outExt}"`);
+    const stream = fs.createReadStream(outPath);
+    stream.on("close", () => { try { fs.unlinkSync(outPath); } catch (_) {} });
+    stream.pipe(res);
+    return;
+  }
+
+  const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
 
   const width = Math.max(720, Math.min(1920, parseInt(req.body.width, 10) || 720));
   const fps = 30;

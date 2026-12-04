@@ -1568,10 +1568,68 @@ function openClipPreviewModal(clip) {
   };
 }
 
+function selectedExportExt() {
+  const v = String($("expMode")?.value || "mp4").toLowerCase();
+  return ["mp4", "mov", "webm", "mkv"].includes(v) ? v : "mp4";
+}
+
 function getSelectedExportFormatInfo() {
   const tierKey = $("expTier")?.value || "720p30";
   const tier = TIER_MAP[tierKey] || TIER_MAP["720p30"];
-  return { mode: "mp4", tierKey, isAvi: false, fps: tier.fps, ext: "mp4" };
+  const ext = selectedExportExt();
+  return { mode: ext, tierKey, isAvi: false, fps: tier.fps, ext };
+}
+
+async function mp4ToMovBlob(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  for (let i = 4; i + 16 < Math.min(buf.length, 96); i++) {
+    if (buf[i] === 0x66 && buf[i + 1] === 0x74 && buf[i + 2] === 0x79 && buf[i + 3] === 0x70) {
+      buf[i + 4] = 0x71; buf[i + 5] = 0x74; buf[i + 6] = 0x20; buf[i + 7] = 0x20;
+      if (buf[i + 12] === 0x69 && buf[i + 13] === 0x73 && buf[i + 14] === 0x6f && buf[i + 15] === 0x6d) {
+        buf[i + 12] = 0x71; buf[i + 13] = 0x74; buf[i + 14] = 0x20; buf[i + 15] = 0x20;
+      }
+      break;
+    }
+  }
+  return new Blob([buf], { type: "video/quicktime" });
+}
+
+async function serverTranscode(blob, format, filename) {
+  const fd = new FormData();
+  fd.append("file", blob, filename || "corte.mp4");
+  fd.append("format", format);
+  fd.append("fps", "30");
+  for (const base of getDownloadApiBases()) {
+    try {
+      const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
+      if (!resp.ok) continue;
+      const ctype = String(resp.headers.get("content-type") || "").toLowerCase();
+      if (ctype.includes("json")) continue;
+      const out = await resp.blob();
+      if (out && out.size > 1000) return out;
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function packageExportBlob(blob) {
+  const ext = selectedExportExt();
+  const type = String(blob.type || "").toLowerCase();
+  const isWebm = type.includes("webm");
+  if (ext === "mp4" && !isWebm) return { blob, ext: "mp4", mime: "video/mp4" };
+  if (ext === "webm" && isWebm) return { blob, ext: "webm", mime: "video/webm" };
+  if (ext === "mov" && !isWebm) {
+    setExportLog("Gravando o arquivo MOV...", 94);
+    return { blob: await mp4ToMovBlob(blob), ext: "mov", mime: "video/quicktime" };
+  }
+  const label = ext.toUpperCase();
+  setExportLog("Convertendo para " + label + "...", 94);
+  const out = await serverTranscode(blob, ext, isWebm ? "corte.webm" : "corte.mp4");
+  if (!out) {
+    throw new Error(label + " real precisa do servidor novo. Publique o server.js e tente de novo.");
+  }
+  const mime = ext === "mov" ? "video/quicktime" : ext === "mkv" ? "video/x-matroska" : ext === "webm" ? "video/webm" : "video/mp4";
+  return { blob: out, ext, mime };
 }
 
 async function exportAndDownloadClip(clip) {
@@ -1754,27 +1812,13 @@ function updateClipProgress(clip, pct, label) {
 }
 
 function initExportOptions() {
-  const tierSel = $("expTier");
-  if (tierSel) {
-    const options = [
-      ["720p60", "720 × 1280 · 60 fps"],
-      ["1080p60", "1080 × 1920 · 60 fps · plano 7 dias"],
-      ["1440p60", "1440 × 2560 (2K) · 60 fps · plano 7 dias"]
-    ];
-    tierSel.innerHTML = options
-      .map(([v, l]) => `<option value="${v}"${v === "720p60" ? " selected" : ""}>${l}</option>`)
-      .join("");
-  }
-  const modeSel = $("expMode");
-  if (modeSel) {
-    let prev = modeSel.previousElementSibling;
-    while (prev && prev.tagName === "LABEL") {
-      const toRemove = prev;
-      prev = prev.previousElementSibling;
-      toRemove.remove();
-    }
-    modeSel.remove();
-  }
+  document.querySelectorAll(".expFmt").forEach((btn) => {
+    btn.onclick = () => {
+      const fmt = btn.dataset.fmt || "mp4";
+      if ($("expMode")) $("expMode").value = fmt;
+      document.querySelectorAll(".expFmt").forEach((b) => b.classList.toggle("on", b === btn));
+    };
+  });
 }
 
 function getActiveCaption(currentTime) {
@@ -2849,11 +2893,19 @@ async function exportVerticalCut(opts = {}) {
         } catch (e) {}
         offCanvas.width = 1;
         offCanvas.height = 1;
-        const url = URL.createObjectURL(smoothBlob);
+        let packed;
+        try {
+          packed = await packageExportBlob(smoothBlob);
+        } catch (packErr) {
+          setExportLog(packErr.message || "Falha ao gerar o formato", 0);
+          if (progressCb) progressCb(null);
+          return;
+        }
+        const url = URL.createObjectURL(packed.blob);
         let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
-        outName = outName.replace(/\.[^.]+$/, "") + ".mp4";
+        outName = outName.replace(/\.[^.]+$/, "") + "." + packed.ext;
         if (progressCb) progressCb(100, "Pronto");
-        setExportLog(`MP4 30 fps fluido pronto · ${fmt(actualDurationSec)}. Não trava e entra nas redes.`, 100);
+        setExportLog(`${packed.ext.toUpperCase()} pronto · ${fmt(actualDurationSec)}. Arquivo real desse formato.`, 100);
         if ($("expResult")) {
           const thumbImg = thumbDataUrl
             ? `<img src="${thumbDataUrl}" alt="Miniatura do corte" style="width:54px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--border2);margin-right:10px;vertical-align:middle">`
@@ -2861,11 +2913,11 @@ async function exportVerticalCut(opts = {}) {
           $("expResult").innerHTML = `
             <div style="display:flex;align-items:center;margin-top:10px">
               ${thumbImg}
-              <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar MP4 (${fmt(actualDurationSec)})</a>
+              <a class="dl" style="margin-top:0" href="${url}" download="${outName}">⬇ Baixar ${packed.ext.toUpperCase()} (${fmt(actualDurationSec)})</a>
             </div>`;
         }
         if (opts.autoDownload === false) {
-          return { blob: smoothBlob, url, fileName: outName, durationSec: actualDurationSec };
+          return { blob: packed.blob, url, fileName: outName, durationSec: actualDurationSec };
         }
         triggerBlobDownload(url, outName);
         setTimeout(() => URL.revokeObjectURL(url), 120000);
@@ -3092,6 +3144,16 @@ async function exportVerticalCut(opts = {}) {
       }
     }
     rawBlob = null; // libera a cópia cru p/ GC antes de montar o link de download
+
+    try {
+      const packed = await packageExportBlob(finalBlob);
+      finalBlob = packed.blob;
+      recExt = packed.ext;
+    } catch (packErr) {
+      setExportLog(packErr.message || "Falha ao gerar o formato", 0);
+      if (progressCb) progressCb(null);
+      return;
+    }
 
     let outName = opts.fileName || `clipfactory_corte_${spec.w}x${spec.h}_${spec.fps}fps`;
     outName = outName.replace(/\.[^.]+$/, "") + "." + recExt;

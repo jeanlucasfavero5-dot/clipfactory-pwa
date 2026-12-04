@@ -81,6 +81,22 @@ button.ghost {
   border: 1px solid var(--border);
 }
 button.small { padding: 6px 10px; font-size: 0.82rem; }
+.fmtRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 10px; }
+.fmtDot { color: var(--muted); font-weight: 700; }
+button.expFmt {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+button.expFmt.on {
+  background: var(--accent);
+  color: #041309;
+  border-color: transparent;
+}
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 input, select {

@@ -236,6 +236,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 .range-row input[type="number"]{padding:6px 8px;font-size:12px}
 .chk-inline{display:flex;align-items:center;gap:6px;font-size:11px;color:#b7dec7;margin-top:6px;cursor:pointer}
 .chk-inline input{width:auto}
+.shopBlock{margin-top:12px;text-align:left}
+.shopBlock h3{font-size:12px;color:var(--acc2);margin:12px 0 6px;letter-spacing:.4px;text-transform:uppercase}
+.shopStack{display:flex;flex-direction:column;gap:6px}
+.shopStack button{width:100%;padding:9px 10px;font-size:12px}
+#followRewardBtn{width:100%;margin-top:10px;background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:rgba(248,113,113,.55)}
+.pixModalBackdrop{position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:10000;display:none;align-items:center;justify-content:center;padding:16px}
+.pixModalBackdrop.show{display:flex}
+.pixModalBox{width:100%;max-width:360px;background:#07140e;border:1px solid #1f5138;border-radius:16px;padding:14px;color:#e9fff2}
 </style>
 
 <style id="cfBgOverride">
@@ -310,8 +318,25 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
           </label>
           <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.webm,.mkv" style="opacity:0;position:absolute;width:1px;height:1px;border:0;padding:0;margin:-1px;overflow:hidden">
         </div>
-
       </div>
+
+      <div class="shopBlock" id="step1Shop">
+        <h3>Recarga de diamantes</h3>
+        <div class="shopStack">
+          <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
+          <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
+          <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
+        </div>
+        <h3>Pacotes de clipes</h3>
+        <div class="shopStack">
+          <button type="button" id="stepPack5">+5 vídeos · 💎 100</button>
+          <button type="button" id="stepPack10">+10 vídeos · 💎 200</button>
+          <button type="button" id="stepWeekly">7 dias · 20 por dia · 💎 1000</button>
+        </div>
+      </div>
+
+      <button type="button" id="followRewardBtn">Siga o criador aqui e ganhe 50 diamantes</button>
+
       <div id="step1UrlStatus" class="link-note" style="margin-top:12px;text-align:left">Escolha um vídeo do seu aparelho para começar a editar.</div>
     </div>
   </section>
@@ -586,14 +611,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.045</div>
+<div id="appVersion">v0.046</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.045";
+  window.CLIPFACTORY_VERSION = "0.046";
 })();
 </script>
 <script>
@@ -630,7 +655,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.045";
+  const ver = window.CLIPFACTORY_VERSION || "0.046";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -642,7 +667,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.045
+   ENVIO LOCAL — v0.046
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)
@@ -738,6 +763,173 @@ async function triggerRealUpdate(btnEl, statusFn) {
   } else {
     bindLocalUpload();
   }
+})();
+</script>
+<div class="pixModalBackdrop" id="pixModal" role="dialog" aria-modal="true">
+  <div class="pixModalBox">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <strong style="font-size:13px">Pague o Pix</strong>
+      <button type="button" class="ghost small" id="pixCloseBtn">Fechar</button>
+    </div>
+    <p id="pixModalHint" class="signal" style="margin-top:8px">Escaneie o QR ou copie o código.</p>
+    <div id="pixQrContainer" style="display:flex;justify-content:center;margin:10px 0"></div>
+    <input id="pixCopiaColaInput" readonly style="font-size:11px">
+    <button type="button" id="pixCopyBtn" style="width:100%;margin-top:8px">Copiar código Pix</button>
+  </div>
+</div>
+<script>
+(function () {
+  const YT = "https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp";
+  const PIX_KEY = "sb_publishable_EWW84q_43YbOvMwB_Rua-A_X465PbLP";
+  const PIX_URL = "https://ipqjeacdfiomcxfuixdj.supabase.co/functions/v1/gerar-pix";
+  let pixTimer = null;
+
+  function playerId() {
+    return window.HUB && HUB.playerId ? String(HUB.playerId) : "";
+  }
+  function followKey() {
+    return "cf_yt50_" + (playerId() || "sem-conta");
+  }
+  function hideFollowIfClaimed() {
+    const btn = document.getElementById("followRewardBtn");
+    if (!btn) return;
+    let claimed = false;
+    try { claimed = localStorage.getItem(followKey()) === "1"; } catch (e) {}
+    if (claimed) btn.style.display = "none";
+  }
+
+  const followBtn = document.getElementById("followRewardBtn");
+  if (followBtn) {
+    followBtn.addEventListener("click", async () => {
+      const id = playerId();
+      if (!id) {
+        alert("Entre na sua conta para ganhar os 50 diamantes.");
+        return;
+      }
+      try {
+        if (localStorage.getItem(followKey()) === "1") {
+          followBtn.style.display = "none";
+          return;
+        }
+        localStorage.setItem(followKey(), "1");
+      } catch (e) {}
+      followBtn.disabled = true;
+      window.open(YT, "_blank", "noopener");
+      try {
+        const sb = typeof getSupabase === "function" ? getSupabase() : null;
+        if (!sb) throw new Error("sem supabase");
+        const { data } = await sb.from("carteira_diamantes").select("diamantes").eq("id_jogador", id).maybeSingle();
+        const next = Number(data && data.diamantes ? data.diamantes : (window.HUB && HUB.diamantes) || 0) + 50;
+        const nowIso = new Date().toISOString();
+        const upd = await sb.from("carteira_diamantes").update({ diamantes: next, updated_at: nowIso }).eq("id_jogador", id).select("diamantes");
+        if (upd.error) throw upd.error;
+        if (!upd.data || !upd.data.length) {
+          const ins = await sb.from("carteira_diamantes").insert({
+            id_jogador: id,
+            nick: (window.HUB && HUB.nick) || id,
+            diamantes: next,
+            updated_at: nowIso
+          });
+          if (ins.error) throw ins.error;
+        }
+        if (window.HUB) HUB.diamantes = next;
+        if (typeof renderWalletBar === "function") renderWalletBar("💎 +50 por seguir o criador", "ok");
+        if (typeof loadWallet === "function") loadWallet();
+      } catch (err) {
+        try { localStorage.removeItem(followKey()); } catch (e) {}
+        followBtn.disabled = false;
+        alert("Não consegui creditar os 50 diamantes agora. Tente de novo.");
+        return;
+      }
+      followBtn.style.display = "none";
+    });
+  }
+
+  function closePix() {
+    const modal = document.getElementById("pixModal");
+    if (modal) modal.classList.remove("show");
+    if (pixTimer) { clearInterval(pixTimer); pixTimer = null; }
+  }
+  const pixClose = document.getElementById("pixCloseBtn");
+  if (pixClose) pixClose.onclick = closePix;
+  const pixModal = document.getElementById("pixModal");
+  if (pixModal) pixModal.addEventListener("click", (e) => { if (e.target === pixModal) closePix(); });
+  const pixCopy = document.getElementById("pixCopyBtn");
+  if (pixCopy) pixCopy.onclick = async () => {
+    const input = document.getElementById("pixCopiaColaInput");
+    const text = input ? input.value : "";
+    try {
+      if (navigator.clipboard && text) await navigator.clipboard.writeText(text);
+      else if (input) { input.select(); document.execCommand("copy"); }
+    } catch (e) {}
+  };
+
+  document.querySelectorAll("[data-pix]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = playerId();
+      if (!id) {
+        alert("Entre na sua conta para comprar diamantes.");
+        return;
+      }
+      const valor = Number(btn.dataset.pix);
+      const gems = Number(btn.dataset.gems);
+      const nick = (window.HUB && HUB.nick) || id;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "Gerando Pix...";
+      try {
+        let saldoAntes = Number(window.HUB && HUB.diamantes) || 0;
+        const res = await fetch(PIX_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": PIX_KEY,
+            "Authorization": "Bearer " + PIX_KEY
+          },
+          body: JSON.stringify({ valor: valor, diamantes: gems, id_jogador: id, nick: nick, cupom: "" })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!data.qr_code_base64 || !data.qr_code) {
+          alert("Erro ao gerar o Pix.");
+          return;
+        }
+        document.getElementById("pixQrContainer").innerHTML = '<img alt="QR Pix" src="data:image/png;base64,' + data.qr_code_base64 + '" style="width:180px;height:180px;border-radius:8px;background:#fff">';
+        document.getElementById("pixCopiaColaInput").value = data.qr_code;
+        document.getElementById("pixModalHint").textContent = gems + " diamantes · R$ " + valor.toFixed(2).replace(".", ",");
+        document.getElementById("pixModal").classList.add("show");
+        if (pixTimer) clearInterval(pixTimer);
+        pixTimer = setInterval(async () => {
+          try {
+            const sb = typeof getSupabase === "function" ? getSupabase() : null;
+            if (!sb) return;
+            const { data: carteira } = await sb.from("carteira_diamantes").select("diamantes").eq("id_jogador", id).maybeSingle();
+            if (carteira && Number(carteira.diamantes) > saldoAntes) {
+              closePix();
+              if (window.HUB) HUB.diamantes = Number(carteira.diamantes);
+              if (typeof loadWallet === "function") loadWallet();
+              alert("Pagamento confirmado. Diamantes adicionados.");
+            }
+          } catch (e) {}
+        }, 3000);
+      } catch (e) {
+        alert("Erro na conexão com o pagamento.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  });
+
+  const pack5 = document.getElementById("stepPack5");
+  const pack10 = document.getElementById("stepPack10");
+  const weekly = document.getElementById("stepWeekly");
+  if (pack5) pack5.onclick = () => { if (typeof buyExtraPack === "function") buyExtraPack("pack5"); };
+  if (pack10) pack10.onclick = () => { if (typeof buyExtraPack === "function") buyExtraPack("pack10"); };
+  if (weekly) weekly.onclick = () => { if (typeof subscribeWeekly === "function") subscribeWeekly(); };
+
+  hideFollowIfClaimed();
+  window.addEventListener("DOMContentLoaded", hideFollowIfClaimed);
+  setTimeout(hideFollowIfClaimed, 400);
 })();
 </script>
 </body>

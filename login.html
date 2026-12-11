@@ -271,8 +271,8 @@ input:focus{
 
   <form id="loginForm">
     <div class="field">
-      <label for="userInput">ID do Jogador, Nick ou E-mail</label>
-      <input type="text" id="userInput" placeholder="Ex.: 1042, Capudo ou email@exemplo.com" autocomplete="username" required>
+      <label for="userInput">Nick</label>
+      <input type="text" id="userInput" placeholder="Digite seu nick" autocomplete="username" required>
     </div>
 
     <div class="field">
@@ -281,6 +281,7 @@ input:focus{
     </div>
 
     <button type="submit" class="btn-primary" id="loginBtn">Entrar no ClipFactory</button>
+    <button type="button" class="btn-secondary" id="saveLoginBtn">Salvar login neste aparelho</button>
   </form>
 
   <a class="btn-secondary" id="createAccountBtn" href="https://wavecombat-hub.onrender.com/#inicio" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none">Criar conta no Hub</a>
@@ -296,13 +297,13 @@ input:focus{
   </div>
 </div>
 
-<div id="appVersion">v0.045</div>
+<div id="appVersion">v0.046</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.045";
+  window.CLIPFACTORY_VERSION = "0.046";
 })();
 </script>
 <script>
@@ -339,7 +340,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.045";
+  const ver = window.CLIPFACTORY_VERSION || "0.046";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -348,7 +349,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script>
 "use strict";
 
-const APP_VERSION = "0.045";
+const APP_VERSION = "0.046";
 const SUPABASE_URL = "https://ipqjeacdfiomcxfuixdj.supabase.co";
 const SUPABASE_KEY = "sb_publishable_EWW84q_43YbOvMwB_Rua-A_X465PbLP";
 
@@ -526,7 +527,7 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     }
 
     if (!rows.length) {
-      setMsg("Conta não encontrada no Hub (verifique o ID, Nick ou E-mail).", true);
+      setMsg("Conta não encontrada no Hub (verifique o nick).", true);
       loginBtn.disabled = false;
       loginBtn.textContent = "Entrar no ClipFactory";
       return;
@@ -550,6 +551,30 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     loginBtn.disabled = false;
     loginBtn.textContent = "Entrar no ClipFactory";
   }
+});
+
+try {
+  const remembered = JSON.parse(localStorage.getItem("cf_saved_login") || "null");
+  if (remembered && remembered.nick) {
+    userInput.value = remembered.nick;
+    if (remembered.pass) passInput.value = remembered.pass;
+    const saveBtn = document.getElementById("saveLoginBtn");
+    if (saveBtn) saveBtn.textContent = "Login salvo neste aparelho";
+  }
+} catch (e) {}
+
+document.getElementById("saveLoginBtn").addEventListener("click", () => {
+  const nick = userInput.value.trim();
+  const pass = passInput.value;
+  if (!nick || !pass) {
+    setMsg("Preencha o nick e a senha para salvar.", true);
+    return;
+  }
+  try {
+    localStorage.setItem("cf_saved_login", JSON.stringify({ nick, pass }));
+  } catch (e) {}
+  document.getElementById("saveLoginBtn").textContent = "Login salvo neste aparelho";
+  setMsg("Login salvo neste aparelho. Na próxima vez o nick já vem preenchido.", false);
 });
 
 try {

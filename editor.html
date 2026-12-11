@@ -320,29 +320,32 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
         </div>
       </div>
 
-      <div class="shopBlock" id="step1Shop">
-        <h3>Recarga de diamantes</h3>
-        <div class="shopStack">
-          <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
-          <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
-          <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
-        </div>
-        <h3>Pacotes de clipes</h3>
-        <div class="shopStack">
-          <button type="button" id="stepPack5">+5 vídeos · 💎 100</button>
-          <button type="button" id="stepPack10">+10 vídeos · 💎 200</button>
-          <button type="button" id="stepWeekly">7 dias · 20 por dia · 💎 1000</button>
-        </div>
-      </div>
-
-      <button type="button" id="followRewardBtn">Siga o criador aqui e ganhe 50 diamantes</button>
-
       <div id="step1UrlStatus" class="link-note" style="margin-top:12px;text-align:left">Escolha um vídeo do seu aparelho para começar a editar.</div>
     </div>
   </section>
 
   <section id="editor" class="hidden">
     <div>
+      <div class="card" id="cardShop">
+        <div class="card-h"><h2>Pacotes e diamantes</h2><button class="collapse-btn">▾</button></div>
+        <div class="card-body">
+          <div class="shopBlock" id="step1Shop" style="margin-top:0">
+            <h3>Pacotes de clipes</h3>
+            <div class="shopStack">
+              <button type="button" id="stepPack5">+5 vídeos · 💎 100</button>
+              <button type="button" id="stepPack10">+10 vídeos · 💎 200</button>
+              <button type="button" id="stepWeekly">7 dias · 20 por dia · 💎 1000</button>
+            </div>
+            <h3>Comprar diamantes</h3>
+            <div class="shopStack">
+              <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
+              <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
+              <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
+            </div>
+          </div>
+          <button type="button" id="followRewardBtn">Siga o criador aqui e ganhe 50 diamantes</button>
+        </div>
+      </div>
       <div class="card" id="cardFrame">
         <div class="card-h"><h2>2. Enquadramento — arraste as duas áreas</h2><button class="collapse-btn" title="expandir/recolher">▾</button></div>
         <div class="card-body">
@@ -405,7 +408,6 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
         <div class="card-h"><h2>3. Melhores momentos (heurístico)</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
           <div id="clipList"><p class="signal">Clique em <b>Gerar melhores momentos</b> para criar os cortes de 30 ou 60 segundos.</p></div>
-          <div class="row" style="margin-top:8px"><button class="ghost small" id="downloadAllLocalBtn" style="display:none">⬇ Baixar todos os clipes</button></div>
           <div class="formula">
             <b>Como a nota é calculada</b> (0–100, janela deslizante de cortes):<br>
             <code>Nota = 60×Movimento/CortesDeCena + 25×AçãoSustentada + 15×Falas/Marcadores</code>
@@ -584,22 +586,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
       <div class="card" id="cardExport">
         <div class="card-h"><h2>8. Exportar</h2><button class="collapse-btn">▾</button></div>
         <div class="card-body">
-          <label>Formato do arquivo</label>
-          <div class="fmtRow" id="expFormatRow">
-            <button type="button" class="expFmt on" data-fmt="mp4">MP4</button>
-            <span class="fmtDot">·</span>
-            <button type="button" class="expFmt" data-fmt="mov">MOV</button>
-            <span class="fmtDot">·</span>
-            <button type="button" class="expFmt" data-fmt="webm">WEBM</button>
-            <span class="fmtDot">·</span>
-            <button type="button" class="expFmt" data-fmt="mkv">MKV</button>
-          </div>
-          <input type="hidden" id="expMode" value="mp4">
-          <label>Resolução · H.264 Main · 30 fps · leve no celular</label>
+          <label>MP4 H.264 + AAC · igual ao Edits · pronto para as redes</label>
           <select id="expTier">
-            <option value="720p30" selected>720 × 1280 · 30 fps · leve</option>
+            <option value="720p30" selected>720 × 1280 · 30 fps</option>
+            <option value="720p60">720 × 1280 · 60 fps</option>
             <option value="1080p30">1080 × 1920 · 30 fps · plano 7 dias</option>
+            <option value="1080p60">1080 × 1920 · 60 fps · plano 7 dias</option>
           </select>
+          <input type="hidden" id="expMode" value="mp4">
           <button id="exportBtn" style="width:100%;margin-top:12px">⬇ Exportar corte vertical</button>
           <div id="expProg"><div id="expProgIn"></div></div>
           <div id="expLog"></div>
@@ -611,14 +605,14 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
 </main>
 
 <div class="footer">ClipFactory × WaveCombat Hub — <a style="color:var(--acc2)" href="https://youtube.com/@capudooficial7?si=awSkNhuT4YY177Yp" target="_blank" rel="noopener">inscreva-se no canal ↗</a></div>
-<div id="appVersion">v0.046</div>
+<div id="appVersion">v0.047</div>
 
 <script src="https://cdn.jsdelivr.net/npm/ts-ebml@3.0.2/dist/EBML.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.046";
+  window.CLIPFACTORY_VERSION = "0.047";
 })();
 </script>
 <script>
@@ -655,7 +649,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.046";
+  const ver = window.CLIPFACTORY_VERSION || "0.047";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -667,7 +661,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script src="./wallet.js"></script>
 <script>
 /* ============================================================
-   ENVIO LOCAL — v0.046
+   ENVIO LOCAL — v0.047
    Garante que escolher um arquivo leve direto para o editor,
    mesmo que qualquer outro script do app falhe.
    (Substitui o bloco v0.030 que estava truncado e não fechava.)

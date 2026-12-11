@@ -271,7 +271,13 @@ input:focus{
 
   <form id="loginForm">
     <div class="field">
-      <label for="userInput">Nick</label>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <label for="userInput" style="margin:0">Nick</label>
+        <label for="saveNickChk" style="margin:0;display:flex;align-items:center;gap:6px;font-weight:700">
+          Salvar nick
+          <input type="checkbox" id="saveNickChk" style="width:18px;height:18px">
+        </label>
+      </div>
       <input type="text" id="userInput" placeholder="Digite seu nick" autocomplete="username" required>
     </div>
 
@@ -281,7 +287,6 @@ input:focus{
     </div>
 
     <button type="submit" class="btn-primary" id="loginBtn">Entrar no ClipFactory</button>
-    <button type="button" class="btn-secondary" id="saveLoginBtn">Salvar login neste aparelho</button>
   </form>
 
   <a class="btn-secondary" id="createAccountBtn" href="https://wavecombat-hub.onrender.com/#inicio" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none">Criar conta no Hub</a>
@@ -297,13 +302,13 @@ input:focus{
   </div>
 </div>
 
-<div id="appVersion">v0.046</div>
+<div id="appVersion">v0.047</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function () {
   window.latestUpdateUrl = "./index.html";
-  window.CLIPFACTORY_VERSION = "0.046";
+  window.CLIPFACTORY_VERSION = "0.047";
 })();
 </script>
 <script>
@@ -340,7 +345,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 
   const target = (window.latestUpdateUrl || "./index.html");
   const sep = target.includes("?") ? "&" : "?";
-  const ver = window.CLIPFACTORY_VERSION || "0.046";
+  const ver = window.CLIPFACTORY_VERSION || "0.047";
   setTimeout(() => {
     window.location.replace(`${target}${sep}v=${ver}&t=${Date.now()}`);
   }, 350);
@@ -349,7 +354,7 @@ async function triggerRealUpdate(btnEl, statusFn) {
 <script>
 "use strict";
 
-const APP_VERSION = "0.046";
+const APP_VERSION = "0.047";
 const SUPABASE_URL = "https://ipqjeacdfiomcxfuixdj.supabase.co";
 const SUPABASE_KEY = "sb_publishable_EWW84q_43YbOvMwB_Rua-A_X465PbLP";
 
@@ -553,29 +558,39 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
   }
 });
 
+try { localStorage.removeItem("cf_saved_login"); } catch (e) {}
+const saveNickChk = document.getElementById("saveNickChk");
 try {
-  const remembered = JSON.parse(localStorage.getItem("cf_saved_login") || "null");
-  if (remembered && remembered.nick) {
-    userInput.value = remembered.nick;
-    if (remembered.pass) passInput.value = remembered.pass;
-    const saveBtn = document.getElementById("saveLoginBtn");
-    if (saveBtn) saveBtn.textContent = "Login salvo neste aparelho";
+  const savedNick = localStorage.getItem("cf_saved_nick");
+  if (savedNick) {
+    userInput.value = savedNick;
+    if (saveNickChk) saveNickChk.checked = true;
   }
 } catch (e) {}
-
-document.getElementById("saveLoginBtn").addEventListener("click", () => {
-  const nick = userInput.value.trim();
-  const pass = passInput.value;
-  if (!nick || !pass) {
-    setMsg("Preencha o nick e a senha para salvar.", true);
-    return;
-  }
-  try {
-    localStorage.setItem("cf_saved_login", JSON.stringify({ nick, pass }));
-  } catch (e) {}
-  document.getElementById("saveLoginBtn").textContent = "Login salvo neste aparelho";
-  setMsg("Login salvo neste aparelho. Na próxima vez o nick já vem preenchido.", false);
-});
+if (saveNickChk) {
+  saveNickChk.addEventListener("change", () => {
+    const nick = userInput.value.trim();
+    if (saveNickChk.checked) {
+      if (!nick) {
+        saveNickChk.checked = false;
+        setMsg("Digite o nick para salvar.", true);
+        return;
+      }
+      try { localStorage.setItem("cf_saved_nick", nick); } catch (e) {}
+      setMsg("Nick salvo neste aparelho.", false);
+    } else {
+      try { localStorage.removeItem("cf_saved_nick"); } catch (e) {}
+    }
+  });
+  userInput.addEventListener("input", () => {
+    if (!saveNickChk.checked) return;
+    const nick = userInput.value.trim();
+    try {
+      if (nick) localStorage.setItem("cf_saved_nick", nick);
+      else localStorage.removeItem("cf_saved_nick");
+    } catch (e) {}
+  });
+}
 
 try {
   const saved = JSON.parse(sessionStorage.getItem("cf_session_user") || "null");

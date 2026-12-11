@@ -1632,20 +1632,51 @@ async function packageExportBlob(blob) {
   return { blob: out, ext, mime };
 }
 
+async function openDirectMp4(fileName) {
+  const name = /\.mp4$/i.test(fileName) ? fileName : fileName + ".mp4";
+  const types = [{ description: "Vídeo MP4", accept: { "video/mp4": [".mp4"] } }];
+  try {
+    if (typeof window.showSaveFilePicker === "function") {
+      const handle = await window.showSaveFilePicker({ suggestedName: name, startIn: "downloads", types });
+      return { writable: await handle.createWritable(), name };
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return { cancelled: true };
+  }
+  try {
+    if (typeof window.showDirectoryPicker === "function") {
+      const dir = await window.showDirectoryPicker({ mode: "readwrite", startIn: "downloads" });
+      const handle = await dir.getFileHandle(name, { create: true });
+      return { writable: await handle.createWritable(), name };
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return { cancelled: true };
+  }
+  return null;
+}
+
 async function exportAndDownloadClip(clip) {
+  const baseName = clipDownloadBase(clip);
+  const sink = await openDirectMp4(baseName + ".mp4");
+  if (sink && sink.cancelled) return;
   if (typeof window.authorizeClipDownload === "function") {
     const allowed = await window.authorizeClipDownload(clip, 1);
-    if (!allowed) return;
+    if (!allowed) {
+      if (sink && sink.writable) { try { await sink.writable.abort(); } catch (e) {} }
+      return;
+    }
   }
 
   const result = await exportVerticalCut({
     startOverride: clip.start,
     endOverride: clip.end,
     autoDownload: false,
-    fileName: clipDownloadBase(clip),
+    fileName: baseName,
+    fileWritable: sink && sink.writable,
     progressCb: (pct, label) => updateClipProgress(clip, pct, label)
   });
   updateClipProgress(clip, null);
+  if (result && result.direct) return;
   if (!result || !result.url) return;
 
   triggerBlobDownload(result.url, result.fileName);
@@ -1746,47 +1777,6 @@ function renderClipList() {
       };
     }
   });
-
-  if ($("downloadAllLocalBtn")) {
-    $("downloadAllLocalBtn").style.display = "inline-flex";
-    $("downloadAllLocalBtn").textContent = `⬇ Baixar todos os clipes (${state.clips.length})`;
-    $("downloadAllLocalBtn").onclick = async () => {
-      if (!state.clips.length) return;
-      let dirHandle = null;
-      if (window.showDirectoryPicker) {
-        try {
-          dirHandle = await window.showDirectoryPicker({ mode: "readwrite", startIn: "downloads" });
-        } catch (err) {
-          if (err && err.name === "AbortError") return;
-          dirHandle = null;
-        }
-      }
-      for (const c of state.clips) {
-        if (typeof window.authorizeClipDownload === "function") {
-          const ok = await window.authorizeClipDownload(c, 1);
-          if (!ok) break;
-        }
-        const result = await exportVerticalCut({
-          startOverride: c.start,
-          endOverride: c.end,
-          autoDownload: false,
-          fileName: clipDownloadBase(c),
-          progressCb: (pct, label) => updateClipProgress(c, pct, label)
-        });
-        updateClipProgress(c, null);
-        if (!result || !result.blob) continue;
-        if (dirHandle) {
-          const fh = await dirHandle.getFileHandle(result.fileName, { create: true });
-          const writable = await fh.createWritable();
-          await writable.write(result.blob);
-          await writable.close();
-        } else {
-          triggerBlobDownload(result.url, result.fileName);
-        }
-        if (result.url) setTimeout(() => URL.revokeObjectURL(result.url), 15000);
-      }
-    };
-  }
 }
 
 function updateClipProgress(clip, pct, label) {
@@ -2365,7 +2355,7 @@ async function seekVideoExactly(videoEl, targetSec, maxDur) {
 async function exportSmoothMp4(job) {
   const videoEl = job.videoEl;
   const canvas = job.canvas;
-  const fps = 30;
+  const fps = job.fps === 60 ? 60 : 30;
   const width = canvas.width;
   const height = canvas.height;
   const startSec = job.startSec;
@@ -2420,12 +2410,21 @@ async function exportSmoothMp4(job) {
     }
   }
 
-  const target = new Mp4Muxer.ArrayBufferTarget();
+  const fileStream = job.fileWritable || null;
+  let streamClosed = false;
+  const target = fileStream
+    ? new Mp4Muxer.FileSystemWritableFileStreamTarget(fileStream, { chunkSize: 1024 * 1024 })
+    : new Mp4Muxer.ArrayBufferTarget();
   const muxer = new Mp4Muxer.Muxer({
     target,
     video: { codec: "avc", width, height, frameRate: fps },
     audio: audioCodecOk ? { codec: "aac", numberOfChannels: 2, sampleRate: audioPcm.sampleRate } : undefined,
-    fastStart: "in-memory",
+    fastStart: fileStream
+      ? {
+          expectedVideoChunks: Math.ceil(durationSec * fps) + 48,
+          expectedAudioChunks: Math.ceil(durationSec * 80) + 48
+        }
+      : "in-memory",
     firstTimestampBehavior: "offset"
   });
 
@@ -2447,9 +2446,13 @@ async function exportSmoothMp4(job) {
     error: (e) => { encoderFailed = e; }
   });
 
-  const codecs = width >= 1080
-    ? ["avc1.4D4028", "avc1.42E028", "avc1.4D401F"]
-    : ["avc1.4D401F", "avc1.42E01F", "avc1.42001F"];
+  const codecs = fps >= 60
+    ? (width >= 1080
+        ? ["avc1.64002A", "avc1.4D402A", "avc1.640028", "avc1.42E02A"]
+        : ["avc1.640020", "avc1.4D4020", "avc1.42E020"])
+    : (width >= 1080
+        ? ["avc1.640028", "avc1.4D4028", "avc1.42E028"]
+        : ["avc1.64001F", "avc1.4D401F", "avc1.42E01F"]);
   let configured = false;
   let lastCfgErr = null;
   for (const codec of codecs) {
@@ -2491,7 +2494,7 @@ async function exportSmoothMp4(job) {
       codec: "mp4a.40.2",
       sampleRate: audioPcm.sampleRate,
       numberOfChannels: 2,
-      bitrate: 128000
+      bitrate: 192000
     });
     const frameSamples = 1024;
     const { left, right, sampleRate, samples } = audioPcm;
@@ -2564,7 +2567,7 @@ async function exportSmoothMp4(job) {
       const encodeFrame = (i) => {
         const vf = new VideoFrame(canvas, { timestamp: i * frameDurUs, duration: frameDurUs });
         try {
-          videoEncoder.encode(vf, { keyFrame: firstEncoded || i % 60 === 0 });
+          videoEncoder.encode(vf, { keyFrame: firstEncoded || i % (fps * 2) === 0 });
           firstEncoded = false;
         } finally {
           vf.close();
@@ -2681,6 +2684,11 @@ async function exportSmoothMp4(job) {
     await videoEncoder.flush();
     if (encoderFailed) throw encoderFailed;
     muxer.finalize();
+    if (fileStream) {
+      await fileStream.close();
+      streamClosed = true;
+      return { direct: true };
+    }
     const buffer = target.buffer;
     if (!buffer || buffer.byteLength < 1500) throw new Error("MP4 vazio");
     return new Blob([buffer], { type: "video/mp4" });
@@ -2689,6 +2697,9 @@ async function exportSmoothMp4(job) {
     try { videoEl.muted = wasMuted; } catch (e) {}
     try { videoEl.pause(); } catch (e) {}
     try { videoEncoder.close(); } catch (e) {}
+    if (fileStream && !streamClosed) {
+      try { await fileStream.abort(); } catch (e) {}
+    }
     reconnectPreviewAudio();
   }
 }
@@ -2815,13 +2826,16 @@ async function exportVerticalCut(opts = {}) {
     return;
   }
   const spec = { ...(TIER_MAP[fmtInfo.tierKey] || TIER_MAP["720p30"]) };
-  spec.fps = 30;
+  spec.fps = fmtInfo.fps === 60 ? 60 : 30;
 
   if (isMobileDevice()) {
     const allow1080 = hasWeeklyPlan() && spec.w >= 1080;
-    spec.w = allow1080 ? 1080 : 720;
-    spec.h = allow1080 ? 1920 : 1280;
-    spec.bps = allow1080 ? 3200000 : 2200000;
+    if (!allow1080) {
+      spec.w = 720;
+      spec.h = 1280;
+    }
+    const cap = allow1080 ? (spec.fps === 60 ? 8000000 : 6000000) : (spec.fps === 60 ? 5000000 : 4000000);
+    spec.bps = Math.min(spec.bps, cap);
   } else if (spec.w > 1080 && !hasWeeklyPlan()) {
     spec.w = 1080;
     spec.h = 1920;
@@ -2867,17 +2881,33 @@ async function exportVerticalCut(opts = {}) {
     if (window.Mp4Muxer && typeof VideoEncoder !== "undefined" && typeof VideoFrame !== "undefined") {
       let smoothBlob = null;
       try {
-        smoothBlob = await exportSmoothMp4({
+        const smoothOut = await exportSmoothMp4({
           videoEl,
           canvas: offCanvas,
           startSec,
           endSec,
           durationSec: actualDurationSec,
-          bitrate: isMobileDevice() ? Math.min(spec.bps, 2800000) : Math.min(spec.bps, 4500000),
+          fps: spec.fps,
+          bitrate: spec.bps,
+          fileWritable: opts.fileWritable || null,
           progressCb
         });
+        if (smoothOut && smoothOut.direct) {
+          if (progressCb) progressCb(100, "Salvo");
+          setExportLog(`MP4 ${spec.fps} fps salvo na pasta. H.264 + AAC, no padrão do Edits.`, 100);
+          if ($("expResult")) {
+            $("expResult").innerHTML = `<p class="signal" style="margin-top:8px">Arquivo salvo direto na pasta, sem ficar na memória.</p>`;
+          }
+          return { direct: true, fileName: (opts.fileName || "corte") + ".mp4", durationSec: actualDurationSec };
+        }
+        if (smoothOut instanceof Blob) smoothBlob = smoothOut;
       } catch (smoothErr) {
         console.warn("exportSmoothMp4", smoothErr);
+        if (opts.fileWritable) {
+          setExportLog("Falha ao gravar na pasta: " + (smoothErr.message || smoothErr), 0);
+          if (progressCb) progressCb(null);
+          return;
+        }
         setExportLog("Modo fluido falhou. Tentando o modo compatível...", 16);
         try { videoEl.pause(); } catch (e) {}
         try { videoEl.playbackRate = 1; } catch (e) {}

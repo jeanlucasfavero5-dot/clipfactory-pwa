@@ -320,32 +320,29 @@ a.dl{display:inline-block;margin-top:10px;background:linear-gradient(135deg,var(
         </div>
       </div>
 
+      <div class="shopBlock" id="step1Shop">
+        <h3>Recarga de diamantes</h3>
+        <div class="shopStack">
+          <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
+          <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
+          <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
+        </div>
+        <h3>Pacotes de clipes</h3>
+        <div class="shopStack">
+          <button type="button" id="stepPack5">+5 vídeos · 💎 100</button>
+          <button type="button" id="stepPack10">+10 vídeos · 💎 200</button>
+          <button type="button" id="stepWeekly">7 dias · 20 por dia · 💎 1000</button>
+        </div>
+      </div>
+
+      <button type="button" id="followRewardBtn">Siga o criador aqui e ganhe 50 diamantes</button>
+
       <div id="step1UrlStatus" class="link-note" style="margin-top:12px;text-align:left">Escolha um vídeo do seu aparelho para começar a editar.</div>
     </div>
   </section>
 
   <section id="editor" class="hidden">
     <div>
-      <div class="card" id="cardShop">
-        <div class="card-h"><h2>Pacotes e diamantes</h2><button class="collapse-btn">▾</button></div>
-        <div class="card-body">
-          <div class="shopBlock" id="step1Shop" style="margin-top:0">
-            <h3>Pacotes de clipes</h3>
-            <div class="shopStack">
-              <button type="button" id="stepPack5">+5 vídeos · 💎 100</button>
-              <button type="button" id="stepPack10">+10 vídeos · 💎 200</button>
-              <button type="button" id="stepWeekly">7 dias · 20 por dia · 💎 1000</button>
-            </div>
-            <h3>Comprar diamantes</h3>
-            <div class="shopStack">
-              <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
-              <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
-              <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
-            </div>
-          </div>
-          <button type="button" id="followRewardBtn">Siga o criador aqui e ganhe 50 diamantes</button>
-        </div>
-      </div>
       <div class="card" id="cardFrame">
         <div class="card-h"><h2>2. Enquadramento — arraste as duas áreas</h2><button class="collapse-btn" title="expandir/recolher">▾</button></div>
         <div class="card-body">
@@ -858,8 +855,9 @@ async function triggerRealUpdate(btnEl, statusFn) {
     } catch (e) {}
   };
 
-  document.querySelectorAll("[data-pix]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+  document.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-pix]");
+    if (!btn) return;
       const id = playerId();
       if (!id) {
         alert("Entre na sua conta para comprar diamantes.");
@@ -911,7 +909,6 @@ async function triggerRealUpdate(btnEl, statusFn) {
         btn.disabled = false;
         btn.textContent = prev;
       }
-    });
   });
 
   const pack5 = document.getElementById("stepPack5");

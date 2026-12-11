@@ -391,7 +391,13 @@ async function refreshPremiumPanel() {
           <button type="button" class="ghost small" id="buyPack5Btn" style="flex:1">+5 vídeos (💎 100)</button>
           <button type="button" class="ghost small" id="buyPack10Btn" style="flex:1">+10 vídeos (💎 200)</button>
         </div>
-        <button type="button" id="renovarWeeklyBtn" style="width:100%;margin-top:8px">⭐ Assinar 7 dias · 20/dia (💎 ${PLANOS.weekly.custo})</button>`;
+        <button type="button" id="renovarWeeklyBtn" style="width:100%;margin-top:8px">⭐ Assinar 7 dias · 20/dia (💎 ${PLANOS.weekly.custo})</button>
+        <h3 style="font-size:12px;margin:12px 0 6px;letter-spacing:.4px;text-transform:uppercase;color:var(--acc2)">Comprar diamantes</h3>
+        <div class="shopStack">
+          <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
+          <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
+          <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
+        </div>`;
       body.querySelector("#buyPack5Btn").onclick = () => buyExtraPack("pack5");
       body.querySelector("#buyPack10Btn").onclick = () => buyExtraPack("pack10");
       body.querySelector("#renovarWeeklyBtn").onclick = subscribeWeekly;
@@ -413,7 +419,13 @@ async function refreshPremiumPanel() {
         <button type="button" class="ghost small" id="buyPack5Btn" style="flex:1">+5 vídeos (💎 100)</button>
         <button type="button" class="ghost small" id="buyPack10Btn" style="flex:1">+10 vídeos (💎 200)</button>
       </div>
-      <button type="button" id="renovarWeeklyBtn" style="width:100%;margin-top:8px">🔄 Renovar assinatura +7 dias (💎 ${PLANOS.weekly.custo})</button>`;
+      <button type="button" id="renovarWeeklyBtn" style="width:100%;margin-top:8px">🔄 Renovar assinatura +7 dias (💎 ${PLANOS.weekly.custo})</button>
+      <h3 style="font-size:12px;margin:12px 0 6px;letter-spacing:.4px;text-transform:uppercase;color:var(--acc2)">Comprar diamantes</h3>
+      <div class="shopStack">
+        <button type="button" data-pix="3" data-gems="110">110 💎 · R$ 3,00 · +10%</button>
+        <button type="button" data-pix="6" data-gems="330">330 💎 · R$ 6,00 · +10%</button>
+        <button type="button" data-pix="9" data-gems="660">660 💎 · R$ 9,00 · +10%</button>
+      </div>`;
     body.querySelector("#buyPack5Btn").onclick = () => buyExtraPack("pack5");
     body.querySelector("#buyPack10Btn").onclick = () => buyExtraPack("pack10");
     body.querySelector("#renovarWeeklyBtn").onclick = subscribeWeekly;
@@ -535,7 +547,7 @@ async function subscribeWeekly() {
 
 function injectHubCard() {
   if (!HUB.playerId) return;
-  const col = document.querySelector("#editor > div:last-child");
+  const col = document.querySelector("#editor > div:first-child");
   if (!col) return;
   injectPremiumPanel(col);
 }

@@ -2279,7 +2279,7 @@ const TIER_MAP = {
   "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
   "1080p30": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
   "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
-  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 12000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 10000000 },
   "1440p60": { w: 1440, h: 2560, fps: 30, bps: 8000000 }
 };
 
@@ -2352,6 +2352,53 @@ async function seekVideoExactly(videoEl, targetSec, maxDur) {
   return landed;
 }
 
+function prepareExportPcm(pcm) {
+  if (!pcm || pcm.samples < 1024 || !pcm.left) return null;
+  const srcRate = pcm.sampleRate || 48000;
+  const dstRate = 48000;
+  const srcCount = pcm.samples | 0;
+  const srcL = pcm.left;
+  const srcR = pcm.right || pcm.left;
+  const dstCount = Math.max(1024, Math.round(srcCount * dstRate / srcRate));
+  const left = new Float32Array(dstCount);
+  const right = new Float32Array(dstCount);
+  if (srcRate === dstRate) {
+    const n = Math.min(srcCount, dstCount);
+    left.set(srcL.subarray(0, n));
+    right.set(srcR.subarray(0, n));
+  } else {
+    const scale = srcRate / dstRate;
+    for (let i = 0; i < dstCount; i++) {
+      const x = i * scale;
+      const i0 = Math.min(srcCount - 1, Math.floor(x));
+      const i1 = Math.min(srcCount - 1, i0 + 1);
+      const f = x - i0;
+      left[i] = srcL[i0] + ((srcL[i1] || 0) - srcL[i0]) * f;
+      right[i] = srcR[i0] + ((srcR[i1] || 0) - srcR[i0]) * f;
+    }
+  }
+  let peak = 0;
+  for (let i = 0; i < dstCount; i++) {
+    const m = Math.abs(left[i]) > Math.abs(right[i]) ? Math.abs(left[i]) : Math.abs(right[i]);
+    if (m > peak) peak = m;
+  }
+  const gain = peak > 0.001 && peak < 0.18 ? Math.min(3, 0.22 / peak) : 1;
+  const ceiling = 0.95;
+  if (gain !== 1 || peak > ceiling) {
+    for (let i = 0; i < dstCount; i++) {
+      let l = left[i] * gain;
+      let r = right[i] * gain;
+      if (l > ceiling) l = ceiling;
+      else if (l < -ceiling) l = -ceiling;
+      if (r > ceiling) r = ceiling;
+      else if (r < -ceiling) r = -ceiling;
+      left[i] = l;
+      right[i] = r;
+    }
+  }
+  return { left, right, sampleRate: dstRate, samples: dstCount };
+}
+
 async function exportSmoothMp4(job) {
   const videoEl = job.videoEl;
   const canvas = job.canvas;
@@ -2367,7 +2414,7 @@ async function exportSmoothMp4(job) {
   let audioPcm = null;
 
   const fileDur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-  if (state.file && state.file.size > 0 && state.file.size <= 80 * 1024 * 1024 && fileDur > 0 && fileDur <= 180) {
+  if (state.file && state.file.size > 0 && state.file.size <= 160 * 1024 * 1024 && fileDur > 0 && fileDur <= 240) {
     setExportLog("Lendo o áudio do corte...", 10);
     try {
       const decodeCtx = new AudioContext();
@@ -2398,11 +2445,13 @@ async function exportSmoothMp4(job) {
     audioPcm = await captureExportPcm(videoEl, startSec, endSec, durationSec);
   }
 
+  if (audioPcm) audioPcm = prepareExportPcm(audioPcm);
+
   const wantAudio = !!(audioPcm && audioPcm.samples > 1024 && typeof AudioEncoder !== "undefined");
   let audioCodecOk = false;
   if (wantAudio) {
     try {
-      const probe = { codec: "mp4a.40.2", sampleRate: audioPcm.sampleRate, numberOfChannels: 2, bitrate: 128000 };
+      const probe = { codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
       const support = typeof AudioEncoder.isConfigSupported === "function" ? await AudioEncoder.isConfigSupported(probe) : { supported: true };
       audioCodecOk = !support || support.supported !== false;
     } catch (e) {
@@ -2418,11 +2467,11 @@ async function exportSmoothMp4(job) {
   const muxer = new Mp4Muxer.Muxer({
     target,
     video: { codec: "avc", width, height, frameRate: fps },
-    audio: audioCodecOk ? { codec: "aac", numberOfChannels: 2, sampleRate: audioPcm.sampleRate } : undefined,
+    audio: audioCodecOk ? { codec: "aac", numberOfChannels: 2, sampleRate: 48000 } : undefined,
     fastStart: fileStream
       ? {
-          expectedVideoChunks: Math.ceil(durationSec * fps) + 48,
-          expectedAudioChunks: Math.ceil(durationSec * 80) + 48
+          expectedVideoChunks: totalFrames * 3 + 240,
+          expectedAudioChunks: Math.ceil(durationSec * 50) + 240
         }
       : "in-memory",
     firstTimestampBehavior: "offset"
@@ -2432,13 +2481,10 @@ async function exportSmoothMp4(job) {
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => {
       try {
-        const dur = chunk.duration > 0 ? chunk.duration : frameDurUs;
-        if (chunk.duration > 0) muxer.addVideoChunk(chunk, meta);
-        else {
-          const data = new Uint8Array(chunk.byteLength);
-          chunk.copyTo(data);
-          muxer.addVideoChunkRaw(data, chunk.type, chunk.timestamp, dur, meta);
-        }
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        const ts = Number.isFinite(chunk.timestamp) && chunk.timestamp >= 0 ? chunk.timestamp : 0;
+        muxer.addVideoChunkRaw(data, chunk.type, ts, frameDurUs, meta);
       } catch (e) {
         encoderFailed = e;
       }
@@ -2448,34 +2494,47 @@ async function exportSmoothMp4(job) {
 
   const codecs = fps >= 60
     ? (width >= 1080
-        ? ["avc1.64002A", "avc1.4D402A", "avc1.640028", "avc1.42E02A"]
-        : ["avc1.640020", "avc1.4D4020", "avc1.42E020"])
+        ? ["avc1.4D402A", "avc1.64002A", "avc1.42E02A"]
+        : ["avc1.4D4020", "avc1.640020", "avc1.42E020"])
     : (width >= 1080
         ? ["avc1.640028", "avc1.4D4028", "avc1.42E028"]
         : ["avc1.64001F", "avc1.4D401F", "avc1.42E01F"]);
   let configured = false;
   let lastCfgErr = null;
-  for (const codec of codecs) {
-    const config = {
-      codec,
-      width,
-      height,
-      bitrate,
-      framerate: fps,
-      hardwareAcceleration: "prefer-hardware",
-      latencyMode: "realtime",
-      avc: { format: "avc" }
-    };
-    try {
-      const support = typeof VideoEncoder.isConfigSupported === "function"
-        ? await VideoEncoder.isConfigSupported(config)
-        : { supported: true };
-      if (support && support.supported === false) continue;
-      videoEncoder.configure(config);
-      configured = true;
-      break;
-    } catch (e) {
-      lastCfgErr = e;
+  const accelOrder = ["prefer-hardware", "prefer-software"];
+  for (const accel of accelOrder) {
+    if (configured) break;
+    for (const codec of codecs) {
+      const config = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        hardwareAcceleration: accel,
+        latencyMode: "quality",
+        avc: { format: "avc" },
+        bitrateMode: "variable"
+      };
+      try {
+        const support = typeof VideoEncoder.isConfigSupported === "function"
+          ? await VideoEncoder.isConfigSupported(config)
+          : { supported: true };
+        if (support && support.supported === false) continue;
+        videoEncoder.configure(config);
+        configured = true;
+        break;
+      } catch (e) {
+        lastCfgErr = e;
+        try {
+          delete config.bitrateMode;
+          videoEncoder.configure(config);
+          configured = true;
+          break;
+        } catch (e2) {
+          lastCfgErr = e2;
+        }
+      }
     }
   }
   if (!configured) {
@@ -2490,12 +2549,19 @@ async function exportSmoothMp4(job) {
       },
       error: (e) => { encoderFailed = e; }
     });
-    audioEncoder.configure({
+    const audioCfg = {
       codec: "mp4a.40.2",
-      sampleRate: audioPcm.sampleRate,
+      sampleRate: 48000,
       numberOfChannels: 2,
-      bitrate: 192000
-    });
+      bitrate: 128000,
+      bitrateMode: "constant"
+    };
+    try {
+      audioEncoder.configure(audioCfg);
+    } catch (e) {
+      delete audioCfg.bitrateMode;
+      audioEncoder.configure(audioCfg);
+    }
     const frameSamples = 1024;
     const { left, right, sampleRate, samples } = audioPcm;
     for (let i = 0; i + frameSamples <= samples; i += frameSamples) {
@@ -2565,7 +2631,16 @@ async function exportSmoothMp4(job) {
       };
       let firstEncoded = true;
       const encodeFrame = (i) => {
-        const vf = new VideoFrame(canvas, { timestamp: i * frameDurUs, duration: frameDurUs });
+        const opts = { timestamp: i * frameDurUs, duration: frameDurUs };
+        if (fps >= 60) {
+          opts.colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+        }
+        let vf;
+        try {
+          vf = new VideoFrame(canvas, opts);
+        } catch (e) {
+          vf = new VideoFrame(canvas, { timestamp: opts.timestamp, duration: opts.duration });
+        }
         try {
           videoEncoder.encode(vf, { keyFrame: firstEncoded || i % (fps * 2) === 0 });
           firstEncoded = false;
@@ -2725,6 +2800,7 @@ async function captureExportPcm(videoEl, startSec, endSec, durationSec) {
   const total = Math.ceil((durationSec + 0.05) * sampleRate);
   const left = new Float32Array(total);
   const right = new Float32Array(total);
+  let writePos = 0;
   let proc = null;
   let mute = null;
   try {
@@ -2737,24 +2813,15 @@ async function captureExportPcm(videoEl, startSec, endSec, durationSec) {
     mute.connect(audioCtx.destination);
     proc.onaudioprocess = (ev) => {
       if (videoEl.paused) return;
+      const t = videoEl.currentTime || 0;
+      if (t < startSec - 0.02 || t > endSec + 0.08) return;
       const inL = ev.inputBuffer.getChannelData(0);
       const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
-      const bufDur = inL.length / sampleRate;
-      let idx = Math.round((videoEl.currentTime - bufDur - startSec) * sampleRate);
-      if (idx < 0) {
-        const skip = -idx;
-        if (skip >= inL.length) return;
-        idx = 0;
-        const n = Math.min(inL.length - skip, total);
-        if (n <= 0) return;
-        left.set(inL.subarray(skip, skip + n), 0);
-        right.set(inR.subarray(skip, skip + n), 0);
-        return;
-      }
-      const n = Math.min(inL.length, total - idx);
+      const n = Math.min(inL.length, total - writePos);
       if (n <= 0) return;
-      left.set(inL.subarray(0, n), idx);
-      right.set(inR.subarray(0, n), idx);
+      left.set(inL.subarray(0, n), writePos);
+      right.set(inR.subarray(0, n), writePos);
+      writePos += n;
     };
     videoEl.muted = false;
     videoEl.volume = 1;
@@ -2796,7 +2863,7 @@ async function captureExportPcm(videoEl, startSec, endSec, durationSec) {
     }
     reconnectPreviewAudio();
   }
-  return { left, right, sampleRate, samples: total };
+  return { left, right, sampleRate, samples: Math.max(writePos, 0) };
 }
 
 function reconnectPreviewAudio() {
@@ -2834,7 +2901,7 @@ async function exportVerticalCut(opts = {}) {
       spec.w = 720;
       spec.h = 1280;
     }
-    const cap = allow1080 ? (spec.fps === 60 ? 8000000 : 6000000) : (spec.fps === 60 ? 5000000 : 4000000);
+    const cap = allow1080 ? (spec.fps === 60 ? 10000000 : 6000000) : (spec.fps === 60 ? 8000000 : 4000000);
     spec.bps = Math.min(spec.bps, cap);
   } else if (spec.w > 1080 && !hasWeeklyPlan()) {
     spec.w = 1080;
@@ -3151,7 +3218,7 @@ async function exportVerticalCut(opts = {}) {
           try {
             const fd = new FormData();
             fd.append("file", rawBlob, isMp4Recording ? "corte.mp4" : "corte.webm");
-            fd.append("fps", "30");
+            fd.append("fps", String(spec.fps));
             fd.append("width", String(spec.w));
             fd.append("mobile", isMobileDevice() ? "1" : "0");
             const resp = await fetch(base + "/api/remux-mp4", { method: "POST", body: fd });
@@ -3198,7 +3265,7 @@ async function exportVerticalCut(opts = {}) {
       short
         ? `Arquivo salvo com ${fmt(playedSec)} de vídeo real. O celular não segurou os ${fmt(actualDurationSec)} desse trecho.`
         : (recExt === "mp4"
-          ? `MP4 30 fps pronto · ${fmt(playedSec)}. Aceito no TikTok, Reels, Shorts e Kwai.`
+          ? `MP4 ${spec.fps} fps pronto · ${fmt(playedSec)}. H.264 + AAC.`
           : `Sem o servidor novo o arquivo saiu em ${recExt.toUpperCase()} e as redes podem recusar. Publique o server.js.`),
       100
     );

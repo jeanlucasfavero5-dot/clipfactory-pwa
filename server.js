@@ -547,21 +547,23 @@ app.post("/api/remux-mp4", upload.single("file"), async (req, res) => {
   const outPath = path.join(os.tmpdir(), `cf-out-${Date.now()}.mp4`);
 
   const width = Math.max(720, Math.min(1920, parseInt(req.body.width, 10) || 720));
-  const fps = 30;
+  const fps = parseInt(req.body.fps, 10) === 60 ? 60 : 30;
   const hd = width >= 1080;
-  const maxrate = hd ? "5M" : "3M";
-  const bufsize = hd ? "6M" : "4M";
+  const maxrate = fps === 60 ? (hd ? "10M" : "8M") : (hd ? "5M" : "3M");
+  const bufsize = fps === 60 ? (hd ? "12M" : "10M") : (hd ? "6M" : "4M");
+  const level = fps === 60 ? (hd ? "4.2" : "4.0") : (hd ? "4.0" : "3.1");
+  const gop = fps === 60 ? "120" : "30";
   const videoArgs = [
     "-c:v", "libx264",
     "-profile:v", "main",
-    "-level:v", hd ? "4.0" : "3.1",
+    "-level:v", level,
     "-pix_fmt", "yuv420p",
     "-preset", "veryfast",
     "-crf", hd ? "22" : "23",
     "-maxrate", maxrate,
     "-bufsize", bufsize,
-    "-g", "30",
-    "-keyint_min", "30",
+    "-g", gop,
+    "-keyint_min", gop,
     "-sc_threshold", "0",
     "-bf", "0",
     "-x264-params", "ref=1:bframes=0:b-adapt=0:weightp=0:mixed-refs=0:me=hex:subme=4:trellis=0:aq-mode=1",
@@ -573,13 +575,13 @@ app.post("/api/remux-mp4", upload.single("file"), async (req, res) => {
     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=bilinear,setsar=1",
     "-c:a", "aac",
     "-profile:a", "aac_low",
-    "-ar", "44100",
+    "-ar", "48000",
     "-ac", "2",
-    "-b:a", "96k",
+    "-b:a", "128k",
     "-af", "aresample=async=1:first_pts=0",
     "-movflags", "+faststart",
     "-avoid_negative_ts", "make_zero",
-    "-video_track_timescale", "30000"
+    "-video_track_timescale", fps === 60 ? "60000" : "30000"
   ];
   const baseIn = ["-y", "-fflags", "+genpts+discardcorrupt", "-i", inPath];
 

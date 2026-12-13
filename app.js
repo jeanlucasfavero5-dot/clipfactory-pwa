@@ -2512,7 +2512,7 @@ async function exportSmoothMp4(job) {
         bitrate,
         framerate: fps,
         hardwareAcceleration: accel,
-        latencyMode: "quality",
+        latencyMode: "realtime",
         avc: { format: "avc" },
         bitrateMode: "variable"
       };
@@ -2520,7 +2520,21 @@ async function exportSmoothMp4(job) {
         const support = typeof VideoEncoder.isConfigSupported === "function"
           ? await VideoEncoder.isConfigSupported(config)
           : { supported: true };
-        if (support && support.supported === false) continue;
+        if (support && support.supported === false) {
+          delete config.bitrateMode;
+          try {
+            const again = typeof VideoEncoder.isConfigSupported === "function"
+              ? await VideoEncoder.isConfigSupported(config)
+              : { supported: true };
+            if (again && again.supported === false) continue;
+            videoEncoder.configure(config);
+            configured = true;
+            break;
+          } catch (e) {
+            lastCfgErr = e;
+            continue;
+          }
+        }
         videoEncoder.configure(config);
         configured = true;
         break;
@@ -2596,7 +2610,7 @@ async function exportSmoothMp4(job) {
     if (window.__cfMediaSource) {
       try { window.__cfMediaSource.disconnect(); } catch (e) {}
     }
-    videoEl.playbackRate = isMobileDevice() ? 0.75 : 1;
+    videoEl.playbackRate = fps >= 60 ? 1 : (isMobileDevice() ? 0.75 : 1);
     setExportLog("Buscando o início do corte...", 22);
     await new Promise((resolve) => {
       let done = false;
@@ -2725,17 +2739,31 @@ async function exportSmoothMp4(job) {
           finish(err);
         }
       };
+      let lastSeenIndex = -1;
+      let busySince = performance.now();
       const watchdog = setInterval(() => {
         if (settled) {
           clearInterval(watchdog);
           return;
         }
-        if (performance.now() - lastAdvance < 2800) return;
+        if (nextIndex !== lastSeenIndex) {
+          lastSeenIndex = nextIndex;
+          lastAdvance = performance.now();
+          busySince = lastAdvance;
+          retries = 0;
+          return;
+        }
+        const busy = videoEncoder && videoEncoder.encodeQueueSize > 0 && performance.now() - busySince < 45000;
+        if (busy) {
+          lastAdvance = performance.now();
+          return;
+        }
+        if (performance.now() - lastAdvance < 12000) return;
         retries++;
         lastAdvance = performance.now();
-        if (retries > 6) {
+        if (retries > 4) {
           clearInterval(watchdog);
-          if (nextIndex > totalFrames * 0.8) finish();
+          if (nextIndex > totalFrames * 0.9) finish();
           else finish(new Error("O vídeo parou no meio da exportação"));
           return;
         }
@@ -2746,12 +2774,6 @@ async function exportSmoothMp4(job) {
         setExportLog("Segurei o encoder para a tela não travar. Continuando o corte...", 40);
       }, 500);
       videoEl.play().then(schedule).catch((e) => finish(e));
-      setTimeout(() => {
-        clearInterval(watchdog);
-        if (settled) return;
-        if (nextIndex >= totalFrames * 0.85) finish();
-        else finish(new Error("Tempo esgotado na exportação"));
-      }, Math.ceil((durationSec / 0.45 + 20) * 1000));
     });
 
     if (encoderFailed) throw encoderFailed;

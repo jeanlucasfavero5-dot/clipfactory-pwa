@@ -2459,6 +2459,103 @@ async function exportSmoothMp4(job) {
     }
   }
 
+  const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+  const hevcBps = width >= 1080 ? 6500000 : (fps >= 60 ? 5200000 : Math.min(bitrate, 3500000));
+  const avcBps = fps >= 60 ? Math.min(bitrate, width >= 1080 ? 8000000 : 6000000) : bitrate;
+  const hevcCodecs = width >= 1080
+    ? ["hvc1.1.6.L123.B0", "hvc1.1.6.L120.B0", "hev1.1.6.L123.B0"]
+    : ["hvc1.1.6.L120.B0", "hvc1.1.6.L93.B0", "hev1.1.6.L93.B0"];
+  const avcCodecs = fps >= 60
+    ? (width >= 1080
+        ? ["avc1.4D402A", "avc1.64002A", "avc1.42E02A"]
+        : ["avc1.4D4020", "avc1.640020", "avc1.42E020"])
+    : (width >= 1080
+        ? ["avc1.640028", "avc1.4D4028", "avc1.42E028"]
+        : ["avc1.64001F", "avc1.4D401F", "avc1.42E01F"]);
+
+  async function hevcHardwareOk(codec, bps) {
+    if (!navigator.mediaCapabilities || typeof navigator.mediaCapabilities.encodingInfo !== "function") return false;
+    try {
+      const info = await navigator.mediaCapabilities.encodingInfo({
+        type: "file",
+        video: {
+          contentType: 'video/mp4;codecs="' + codec + '"',
+          width,
+          height,
+          bitrate: bps,
+          framerate: fps
+        }
+      });
+      return !!(info && info.supported && info.powerEfficient);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  let chosen = null;
+  for (const codec of hevcCodecs) {
+    if (!(await hevcHardwareOk(codec, hevcBps))) continue;
+    const config = {
+      codec,
+      width,
+      height,
+      bitrate: hevcBps,
+      framerate: fps,
+      hardwareAcceleration: "prefer-hardware",
+      latencyMode: "realtime",
+      bitrateMode: "variable",
+      hevc: { format: "hevc" },
+      colorSpace
+    };
+    try {
+      const support = typeof VideoEncoder.isConfigSupported === "function"
+        ? await VideoEncoder.isConfigSupported(config)
+        : { supported: true };
+      if (support && support.supported === false) continue;
+      chosen = config;
+      break;
+    } catch (e) {}
+  }
+
+  if (!chosen) {
+    const accelOrder = ["prefer-hardware", "prefer-software"];
+    for (const accel of accelOrder) {
+      if (chosen) break;
+      for (const codec of avcCodecs) {
+        const config = {
+          codec,
+          width,
+          height,
+          bitrate: avcBps,
+          framerate: fps,
+          hardwareAcceleration: accel,
+          latencyMode: "realtime",
+          avc: { format: "avc" },
+          bitrateMode: "variable",
+          colorSpace
+        };
+        try {
+          const support = typeof VideoEncoder.isConfigSupported === "function"
+            ? await VideoEncoder.isConfigSupported(config)
+            : { supported: true };
+          if (support && support.supported === false) {
+            delete config.colorSpace;
+            const again = typeof VideoEncoder.isConfigSupported === "function"
+              ? await VideoEncoder.isConfigSupported(config)
+              : { supported: true };
+            if (again && again.supported === false) continue;
+          }
+          chosen = config;
+          break;
+        } catch (e) {
+          continue;
+        }
+      }
+    }
+  }
+  if (!chosen) throw new Error("Este navegador não codifica vídeo");
+
+  const useHevc = chosen.codec.indexOf("hvc1") === 0 || chosen.codec.indexOf("hev1") === 0;
   const fileStream = job.fileWritable || null;
   let streamClosed = false;
   const target = fileStream
@@ -2466,7 +2563,7 @@ async function exportSmoothMp4(job) {
     : new Mp4Muxer.ArrayBufferTarget();
   const muxer = new Mp4Muxer.Muxer({
     target,
-    video: { codec: "avc", width, height, frameRate: fps },
+    video: { codec: useHevc ? "hevc" : "avc", width, height, frameRate: fps },
     audio: audioCodecOk ? { codec: "aac", numberOfChannels: 2, sampleRate: 48000 } : undefined,
     fastStart: fileStream
       ? {
@@ -2491,69 +2588,13 @@ async function exportSmoothMp4(job) {
     },
     error: (e) => { encoderFailed = e; }
   });
-
-  const codecs = fps >= 60
-    ? (width >= 1080
-        ? ["avc1.4D402A", "avc1.64002A", "avc1.42E02A"]
-        : ["avc1.4D4020", "avc1.640020", "avc1.42E020"])
-    : (width >= 1080
-        ? ["avc1.640028", "avc1.4D4028", "avc1.42E028"]
-        : ["avc1.64001F", "avc1.4D401F", "avc1.42E01F"]);
-  let configured = false;
-  let lastCfgErr = null;
-  const accelOrder = ["prefer-hardware", "prefer-software"];
-  for (const accel of accelOrder) {
-    if (configured) break;
-    for (const codec of codecs) {
-      const config = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration: accel,
-        latencyMode: "realtime",
-        avc: { format: "avc" },
-        bitrateMode: "variable"
-      };
-      try {
-        const support = typeof VideoEncoder.isConfigSupported === "function"
-          ? await VideoEncoder.isConfigSupported(config)
-          : { supported: true };
-        if (support && support.supported === false) {
-          delete config.bitrateMode;
-          try {
-            const again = typeof VideoEncoder.isConfigSupported === "function"
-              ? await VideoEncoder.isConfigSupported(config)
-              : { supported: true };
-            if (again && again.supported === false) continue;
-            videoEncoder.configure(config);
-            configured = true;
-            break;
-          } catch (e) {
-            lastCfgErr = e;
-            continue;
-          }
-        }
-        videoEncoder.configure(config);
-        configured = true;
-        break;
-      } catch (e) {
-        lastCfgErr = e;
-        try {
-          delete config.bitrateMode;
-          videoEncoder.configure(config);
-          configured = true;
-          break;
-        } catch (e2) {
-          lastCfgErr = e2;
-        }
-      }
-    }
-  }
-  if (!configured) {
-    try { videoEncoder.close(); } catch (e) {}
-    throw lastCfgErr || new Error("Este navegador não codifica H.264");
+  try {
+    videoEncoder.configure(chosen);
+  } catch (e) {
+    if (useHevc) throw e;
+    delete chosen.colorSpace;
+    delete chosen.bitrateMode;
+    videoEncoder.configure(chosen);
   }
 
   if (audioCodecOk) {

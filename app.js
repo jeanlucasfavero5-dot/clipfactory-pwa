@@ -2278,8 +2278,8 @@ function startPreviewLoop() {
 const TIER_MAP = {
   "720p30":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
   "1080p30": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
-  "720p60":  { w: 720,  h: 1280, fps: 30, bps: 4500000 },
-  "1080p60": { w: 1080, h: 1920, fps: 30, bps: 7000000 },
+  "720p60":  { w: 720,  h: 1280, fps: 60, bps: 8000000 },
+  "1080p60": { w: 1080, h: 1920, fps: 60, bps: 12000000 },
   "1440p60": { w: 1440, h: 2560, fps: 30, bps: 8000000 }
 };
 
@@ -2894,7 +2894,7 @@ async function exportVerticalCut(opts = {}) {
         });
         if (smoothOut && smoothOut.direct) {
           if (progressCb) progressCb(100, "Salvo");
-          setExportLog(`MP4 ${spec.fps} fps salvo na pasta. H.264 + AAC, no padrão do Edits.`, 100);
+          setExportLog(`MP4 ${spec.fps} fps salvo na pasta. H.264 + AAC.`, 100);
           if ($("expResult")) {
             $("expResult").innerHTML = `<p class="signal" style="margin-top:8px">Arquivo salvo direto na pasta, sem ficar na memória.</p>`;
           }
